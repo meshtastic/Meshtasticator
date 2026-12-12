@@ -54,9 +54,12 @@ class SimulationDataTracking:
     """Class to hold data used to monitor a simulation which has no
     impact on the state or progress of the simulation
     """
-    def __init__(self):
+    def __init__(self, conf: Config, nodes):
+        from lib.reliability import ReachableDeliveryTracker
+
         self.messages = []
         self.delays = []
+        self.reachable_deliveries = ReachableDeliveryTracker(conf, nodes)
         self.totalPairs = 0
         self.totalLinks = 0
         self.noLinks = 0

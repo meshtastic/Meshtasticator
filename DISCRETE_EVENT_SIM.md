@@ -55,6 +55,12 @@ The LoRa modem ([see Meshtastic radio settings](https://meshtastic.org/docs/over
 ### Period
 Mean period (in ms) with which the nodes generate a new message following an exponential distribution. E.g. if you set it to 300s, each node will generate a message on average once every five minutes.
 
+### Simulation time and grace period
+`SIMTIME` is the traffic-generation cutoff, in milliseconds. After it, the simulation continues until queued transmissions, in-flight packets, reliable retries, ACKs and resulting rebroadcasts have finished. No new periodic or movement-generated messages are started during this grace period. It has no fixed limit and can take a long time under heavy load. Results include `simulationDuration` and `graceDuration` in milliseconds; transmit-air utilization uses the full elapsed simulation duration.
+
+### Reachable delivery reliability
+`reachableDeliveryRate` is the number of unique message–recipient deliveries divided by the number theoretically possible at message creation. For each original message, the simulator snapshots baseline LoRa links using the path-loss model, gains, transmit power and sensitivity, then finds recipients reachable in at most `hopLimit + 1` transmissions.
+
 ### Packet length
 Payload size of each generated message in bytes. For a position packet, it will be around 40 bytes.
 
@@ -69,7 +75,19 @@ This feature is referred to the path loss model, i.e. what the simulator uses to
 * ```6``` set the 3GPP for metropolitan macro-cell
 
 ### Broadcasts or direct messages (DMs)
-By default, *DMs* is set to False, meaning it will send broadcast messages only. If you set it to True, each node will only send DMs to a random other node in the network.
+`BROADCAST_PERCENTAGE` in `lib/config.py` sets the probability that a periodically generated message is a broadcast. It defaults to 100; set it to 0 for only DMs, or 10 for 10% broadcasts and 90% DMs on average. A DM's destination is chosen randomly from the other nodes. Movement-triggered position messages remain broadcasts. Override the setting with `--broadcast-percentage` when running `loraMesh.py`, or with `BROADCAST_PERCENTAGE` in `batchSim.py`. Values must be between 0 and 100.
+
+### Router type and next-hop routing
+`SELECTED_ROUTER_TYPE` defaults to `MESHTASTIC`, which models Meshtastic 2.6+ behavior: broadcasts use managed flooding, while DMs and their ACKs use next-hop routing. A DM without a known next hop falls back to flooding.
+
+The router follows the firmware's NextHopRouter and ReliableRouter for DMs:
+* Every node has a next hop per destination. A node sends a DM, or relays one, with the next hop it has for the destination. Only the node that is asked to relay does so; nodes that are not the next hop do not. A packet without a next hop (no route known, or after a fallback) is flooded.
+* A relaying node retransmits a packet once if it does not hear the next hop relay it (or an ACK for it) within the retransmission time. This retransmission resets the next hop of the destination and is flooded, so that the packet can find another route. An original reliable sender makes up to three total attempts, including the initial transmission, and floods the last retry for a DM. Timers start when the packet is queued and are extended by successfully received packets and other locally originated sends.
+* ACKs are routed back the same way and may be relayed or retried. When an ACK without `wantAck` reaches its designated next hop with hops left, the receiver sends a 0-hop ACK for it to stop the sender's pending retry.
+* Next hops are learned from ACKs. A node remembers (like the firmware's PacketHistory) itself and the nodes it heard relay its own transmission of a message. When an ACK arrives via a node that is in that list, or directly from the destination when the node was the only relayer, that node becomes the next hop of the sender of the ACK. This ensures a two-way connection.
+* By default (`NEXT_HOP_PRESEEDED = True`) the next hops to all reachable nodes are set before the simulation starts. For every destination an idealized, collision-free managed flood is simulated, with the firmware's SNR-weighted contention windows and the hop limit, over bidirectional links; the next hop of a node is the node it first heard the flood from. The routes are therefore not necessarily the shortest. A node that the flood left without a valid route gets the shortest route, so every node within `hopLimit + 1` transmissions of the destination has a next hop. Set `NEXT_HOP_PRESEEDED = False` to start without next hops, which are then only learned from ACKs. Routes can become outdated when nodes move, or after collisions; the retransmission falls back to flooding and the ACK sets the next hop again.
+
+Simplifications with respect to the firmware: fallback detection uses the first next hop, whether the node has transmitted, and whether a flood was seen, but does not check the firmware's recorded relayers.
 
 ## Explanation
 A discrete-event simulator jumps from event to event over time, where an event is a change in the state of the system. It is therefore well-suited for simulating communication networks.

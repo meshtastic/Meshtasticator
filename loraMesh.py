@@ -30,6 +30,7 @@ def get_cli_defaults(conf):
             {
                 "SIMTIME": conf.SIMTIME,
                 "PERIOD": conf.PERIOD,
+                "BROADCAST_PERCENTAGE": conf.BROADCAST_PERCENTAGE,
                 "GUI_ENABLED": conf.GUI_ENABLED,
                 "PLOT": conf.PLOT,
             },
@@ -60,6 +61,7 @@ def parse_params(conf, args=None) -> [NodeConfig]:
     parser.add_argument('--router-type', type=conf.ROUTER_TYPE, choices=conf.ROUTER_TYPE, help='Router type to use, taken from ROUTER_TYPE enum. Omit the leading "ROUTER_TYPE". Incompatible with --from-file')
     parser.add_argument('--simtime-seconds', type=float, help='Override simulation duration in seconds')
     parser.add_argument('--period-seconds', type=float, help='Override mean message-generation period in seconds')
+    parser.add_argument('--broadcast-percentage', type=float, help='Percentage of generated messages sent as broadcasts (0-100)')
     parser.add_argument('--no-gui', action='store_true', help='Run without Tk/Matplotlib graphing or schedule plotting')
     parser.add_argument('--disable-connectivity-map', action='store_true', help='disable the connectivity map optimization. May be faster for some scenarios with many moving nodes and/or a densely connected network.')
     parser.add_argument('-v', '--verbose', action='store_true', help='enable verbose/debug output')
@@ -69,6 +71,7 @@ def parse_params(conf, args=None) -> [NodeConfig]:
     cli_defaults = get_cli_defaults(conf)
     simtime = cli_defaults["SIMTIME"]
     period = cli_defaults["PERIOD"]
+    broadcast_percentage = cli_defaults["BROADCAST_PERCENTAGE"]
     gui_enabled = cli_defaults["GUI_ENABLED"]
     plot_enabled = cli_defaults["PLOT"]
 
@@ -81,6 +84,11 @@ def parse_params(conf, args=None) -> [NodeConfig]:
         if not math.isfinite(parsed_arguments.period_seconds) or parsed_arguments.period_seconds < MIN_TIME_OVERRIDE_SECONDS:
             parser.error(f"--period-seconds must be at least {MIN_TIME_OVERRIDE_SECONDS} seconds")
         period = int(parsed_arguments.period_seconds * conf.ONE_SECOND_INTERVAL)
+
+    if parsed_arguments.broadcast_percentage is not None:
+        if not 0 <= parsed_arguments.broadcast_percentage <= 100:
+            parser.error("--broadcast-percentage must be between 0 and 100")
+        broadcast_percentage = parsed_arguments.broadcast_percentage
 
     if parsed_arguments.no_gui:
         # Headless CI and smoke runs should not pay Tk startup, per-node
@@ -120,6 +128,7 @@ def parse_params(conf, args=None) -> [NodeConfig]:
         # before that generation, after every parser-only rejection path above.
         conf.NR_NODES = nr_nodes
         conf.PERIOD = period
+        conf.BROADCAST_PERCENTAGE = broadcast_percentage
         random.seed(conf.SEED)
         seeded_for_scenario = True
         config = default_generate_node_list(conf)
@@ -160,6 +169,7 @@ def parse_params(conf, args=None) -> [NodeConfig]:
     print("Modem:", conf.MODEM_PRESET)
     print("Simulation time (s):", conf.SIMTIME/1000)
     print("Period (s):", conf.PERIOD/1000)
+    print("Broadcast messages (%):", conf.BROADCAST_PERCENTAGE)
     print("Interference level:", conf.INTERFERENCE_LEVEL)
     return config
 
@@ -211,6 +221,7 @@ def run_simulation(conf, node_config):
     print("*******************************")
     print(f"\nRouter Type: {conf.SELECTED_ROUTER_TYPE}")
     print('Number of messages created:', messageSeq)
+    print('Grace period (s):', round(results['graceDuration'] / 1000, 2))
     print('Number of packets sent:', sent, 'to', potentialReceivers, 'potential receivers')
     print("Number of collisions:", nrCollisions)
     print("Number of packets sensed:", nrSensed)
@@ -219,6 +230,9 @@ def run_simulation(conf, node_config):
     print('Average Tx air utilization:', round(txAirUtilizationRate * 100, 2), '%')
     print("Percentage of packets that collided:", round(collisionRate*100, 2))
     print("Average percentage of nodes reached:", round(nodeReach*100, 2))
+    print("Delivery to theoretically reachable recipients:",
+          round(results['reachableDeliveryRate'] * 100, 2), "%",
+          f"({results['reachableDeliveryCount']}/{results['reachableDeliveryEligible']})")
     print("Percentage of received packets containing new message:", round(usefulness*100, 2))
     print("Number of packets dropped by delay/hop limit:", delayDropped)
 

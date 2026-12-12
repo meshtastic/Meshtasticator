@@ -10,6 +10,8 @@ from lib.common import find_random_position
 from lib.config import Config
 from lib.discrete_event_sim_components import SimulationState, SimulationDataTracking
 from lib.mac import set_transmit_delay, get_retransmission_msec
+from lib.next_hop import (NextHopState, RetransmissionRecord,
+                          NUM_RELIABLE_RETX, NUM_INTERMEDIATE_RETX)
 from lib.phy import check_collision, is_channel_active, airtime
 from lib.packet import NODENUM_BROADCAST, MeshPacket, MeshMessage
 from lib.phy import estimate_path_loss
@@ -190,8 +192,11 @@ class MeshNode:
 
         self.delays = data_tracking.delays
         self.messages = data_tracking.messages
+        self.reachableDeliveries = data_tracking.reachable_deliveries
 
         self.nrPacketsSent = 0
+        self.pendingTransmissions = set()
+        self.nh = NextHopState()
         self.timesReceived = {}
         self.isReceiving = []
         self.isTransmitting = False
@@ -245,6 +250,10 @@ class MeshNode:
     @property
     def is_client_mute(self):
         return self.role == MESHTASTIC_ROLE.CLIENT_MUTE
+
+    @property
+    def pendingReliableMessage(self):
+        return any(record.origin for record in self.nh.retransmissions.values())
 
     def track_channel_utilization(self):
         """
@@ -361,10 +370,33 @@ class MeshNode:
         messageSeq = self.messageSeq.get()
         self.messages.append(MeshMessage(self.nodeid, destId, self.env.now, messageSeq))
         p = MeshPacket(self.conf, self.nodes, self.nodeid, destId, self.nodeid, self.conf.PACKETLENGTH, messageSeq, self.env.now, True, False, None, self.env.now, self.connectivity_map, self.baseline_pathloss_matrix)
+        self.reachableDeliveries.start_message(p)
         logger.debug(f"{self.env.now:.3f} Node {self.nodeid} generated {type} message {p.seq} to {destId}")
+        if self.uses_next_hop(p):
+            p.nextHop = self.nh.table.get(destId)
         self.packets.append(p)
-        self.env.process(self.transmit(p))
+        self.schedule_transmission(p)
         return p
+
+    def uses_next_hop(self, packet):
+        """Next-hop routing is used for direct messages; broadcasts are always flooded."""
+        return self.conf.SELECTED_ROUTER_TYPE == self.conf.ROUTER_TYPE.MESHTASTIC and packet.destId != NODENUM_BROADCAST
+
+    def track_process(self, process):
+        self.pendingTransmissions.add(process)
+        process.callbacks.append(self.pendingTransmissions.remove)
+
+    def schedule_transmission(self, packet, is_retry=False):
+        if packet.origTxNodeId == self.nodeid and not is_retry:
+            self.extend_retransmission_timers(packet.timeOnAir, exclude_seq=packet.seq)
+        if not is_retry:
+            if packet.origTxNodeId == self.nodeid and packet.wantAck:
+                self.start_retransmission(packet, NUM_RELIABLE_RETX, origin=True)
+            elif packet.relayRetx:
+                self.start_retransmission(packet, NUM_INTERMEDIATE_RETX, origin=False)
+        if self.uses_next_hop(packet):
+            self.nh.enqueue(packet)
+        self.track_process(self.env.process(self.transmit(packet)))
 
     def get_next_time(self, period):
         nextGen = self.nodeRng.expovariate(1.0 / float(period))
@@ -399,38 +431,18 @@ class MeshNode:
             if nextGen >= 0:
                 yield self.env.timeout(nextGen)
 
-                if self.conf.DMs:
-                    destId = self.nodeRng.choice([i for i in range(0, len(self.nodes)) if i is not self.nodeid])
-                else:
+                broadcast_percentage = self.conf.BROADCAST_PERCENTAGE
+                if broadcast_percentage == 100 or (
+                    broadcast_percentage > 0 and self.nodeRng.random() * 100 < broadcast_percentage
+                ):
                     destId = NODENUM_BROADCAST
+                else:
+                    destId = self.nodeRng.choice([n.nodeid for n in self.nodes if n.nodeid != self.nodeid])
 
                 p = self.send_packet(destId)
-
-                while p.wantAck:  # ReliableRouter: retransmit message if no ACK received after timeout
-                    retransmissionMsec = get_retransmission_msec(self, p)
-                    yield self.env.timeout(retransmissionMsec)
-
-                    ackReceived = False  # check whether you received an ACK on the transmitted message
-                    minRetransmissions = self.conf.maxRetransmission
-                    for packetSent in self.packets:
-                        if packetSent.origTxNodeId == self.nodeid and packetSent.seq == p.seq:
-                            if packetSent.retransmissions < minRetransmissions:
-                                minRetransmissions = packetSent.retransmissions
-                            if packetSent.ackReceived:
-                                ackReceived = True
-                    if ackReceived:
-                        logger.debug(f"{self.env.now:.3f} Node {self.nodeid} received ACK on generated message with seq. nr. {p.seq}")
-                        break
-                    else:
-                        if minRetransmissions > 0:  # generate new packet with same sequence number
-                            pNew = MeshPacket(self.conf, self.nodes, self.nodeid, p.destId, self.nodeid, p.packetLen, p.seq, p.genTime, p.wantAck, False, None, self.env.now, self.connectivity_map, self.baseline_pathloss_matrix)
-                            pNew.retransmissions = minRetransmissions - 1
-                            logger.debug(f"{self.env.now:.3f} Node {self.nodeid} wants to retransmit its generated packet to {destId} with seq.nr. {p.seq} minRetransmissions {minRetransmissions}")
-                            self.packets.append(pNew)
-                            self.env.process(self.transmit(pNew))
-                        else:
-                            logger.debug(f"{self.env.now:.3f} Node {self.nodeid} reliable send of {p.seq} failed.")
-                            break
+                record = self.nh.retransmissions.get(p.seq) if p.wantAck else None
+                if record is not None:
+                    yield record.process
             else:  # do not send this message anymore, since it is close to the end of the simulation
                 break
 
@@ -452,9 +464,15 @@ class MeshNode:
 
             # check if you received an ACK for this message in the meantime
             self.was_seen_recently(packet, ownTransmit=True)
-            if not self.perhaps_cancel_dupe(packet):  # if you did not receive an ACK for this message in the meantime
+            if self.uses_next_hop(packet):
+                self.nh.dequeue(packet)
+                cancel = packet.cancelled
+            else:
+                cancel = packet.cancelled or self.perhaps_cancel_dupe(packet)
+            if not cancel:  # if you did not receive an ACK for this message in the meantime
                 logger.debug(f"{self.env.now:.3f} Node {self.nodeid} started low level send {packet.unique_packet_seq} for msg {packet.seq} hopLimit {packet.hopLimit} original Tx {packet.origTxNodeId}")
                 self.nrPacketsSent += 1
+                packet.transmitted = True
                 for rx_node in self.nodes:
                     if packet.sensedByN[rx_node.nodeid]:
                         if check_collision(self.conf, self.env, packet, rx_node.nodeid, self.packetsAtN) == 0:
@@ -466,6 +484,10 @@ class MeshNode:
                 self.airUtilization += packet.timeOnAir
                 self.bc_pipe.put(packet) # queue for nodes to receive packet
                 self.isTransmitting = True
+                if self.uses_next_hop(packet):
+                    self.nh.note_transmission(self.nodeid, packet)
+                    if packet.nextHop is None:
+                        self.nh.floodSeen.add(packet.seq)
                 yield self.env.timeout(packet.timeOnAir)
                 self.isTransmitting = False
             else:  # received ACK: abort transmit, remove from packets generated
@@ -502,11 +524,23 @@ class MeshNode:
                     logger.debug(f"{self.env.now:.3f} Node {self.nodeid} could not decode packet {p.unique_packet_seq}.")
                     continue
                 p.receivedAtN[self.nodeid] = True
+                self.reachableDeliveries.received(p, self.nodeid)
                 logger.debug(f"{self.env.now:.3f} Node {self.nodeid} received packet {p.unique_packet_seq} for msg {p.seq} with delay {round(self.env.now - p.genTime, 2)}") # TODO: better way to calculate delay for log
                 self.delays.append(self.env.now - p.genTime)
 
+                if p.origTxNodeId == self.nodeid:
+                    self.stop_relay_retransmission(p.seq)
+                self.extend_retransmission_timers(p.timeOnAir)
+
                 # Update history of received packets
+                seenBefore = p.seq in self.timesReceived
                 self.was_seen_recently(p)
+
+                if self.uses_next_hop(p):
+                    if p.origTxNodeId != self.nodeid and p.destId != self.nodeid and p.hopLimit > 0:
+                        self.my_stats.packetsHeard += 1
+                    self.receive_next_hop(p, seenBefore)
+                    continue
 
                 # check if implicit ACK for own generated message
                 if p.origTxNodeId == self.nodeid:
@@ -538,21 +572,179 @@ class MeshNode:
                     self.messages.append(MeshMessage(self.nodeid, p.origTxNodeId, self.env.now, messageSeq))
                     pAck = MeshPacket(self.conf, self.nodes, self.nodeid, p.origTxNodeId, self.nodeid, self.conf.ACKLENGTH, messageSeq, self.env.now, False, True, p.seq, self.env.now, self.connectivity_map, self.baseline_pathloss_matrix)
                     self.packets.append(pAck)
-                    self.env.process(self.transmit(pAck))
+                    self.schedule_transmission(pAck)
                 # Rebroadcasting Logic for received message. This is a broadcast or a DM not meant for us.
                 elif not p.destId == self.nodeid and not ackReceived and not realAckReceived and p.hopLimit > 0:
                     self.my_stats.packetsHeard += 1 # packets which could potentially be rebroadcast
                     # FloodingRouter: rebroadcast received packet
-                    if self.conf.SELECTED_ROUTER_TYPE == self.conf.ROUTER_TYPE.MANAGED_FLOOD:
+                    if self.conf.SELECTED_ROUTER_TYPE == self.conf.ROUTER_TYPE.MESHTASTIC:
                         if not self.is_client_mute:
                             logger.debug(f"{self.env.now:.3f} Node {self.nodeid} schedules rebroadcast for received packet {p.unique_packet_seq} for msg {p.seq}")
                             self.my_stats.packetsRebroadcast += 1
-                            pNew = MeshPacket(self.conf, self.nodes, p.origTxNodeId, p.destId, self.nodeid, p.packetLen, p.seq, p.genTime, p.wantAck, False, None, self.env.now, self.connectivity_map, self.baseline_pathloss_matrix)
+                            pNew = MeshPacket(self.conf, self.nodes, p.origTxNodeId, p.destId, self.nodeid, p.packetLen, p.seq, p.genTime, p.wantAck, p.isAck, p.requestId, self.env.now, self.connectivity_map, self.baseline_pathloss_matrix)
                             pNew.hopLimit = p.hopLimit - 1
                             self.packets.append(pNew)
-                            self.env.process(self.transmit(pNew))
+                            self.schedule_transmission(pNew)
                 else:
                     self.droppedByDelay += 1
+
+    def receive_next_hop(self, p, seenBefore):
+        """Handle a received direct message or ACK with next-hop routing, following the firmware's NextHopRouter
+        (shouldFilterReceived, sniffReceived and perhapsRebroadcast) and ReliableRouter.
+        """
+        nh = self.nh
+        # a copy without next hop, after copies that asked someone else to relay (not us), when we did not relay it ourselves:
+        # the relayer fell back to flooding
+        wasFallback = (seenBefore and p.nextHop is None and p.seq not in nh.floodSeen and p.seq not in nh.ourTxHopLimit
+                       and nh.firstNextHop.get(p.seq) not in (None, self.nodeid))
+        if not seenBefore:
+            nh.firstNextHop[p.seq] = p.nextHop
+        if p.nextHop is None:
+            nh.floodSeen.add(p.seq)
+        nh.note_reception(self.nodeid, p)
+
+        if p.origTxNodeId == self.nodeid:  # someone relayed what we sent: implicit ACK
+            p.ackReceived = True
+            self.stop_relay_retransmission(p.seq)
+            return
+
+        if seenBefore:
+            self.stop_relay_retransmission(p.seq)  # the packet was heard being (re)transmitted
+            if wasFallback:
+                if not nh.is_queued(p.seq):
+                    self.relay_next_hop(p)
+            elif p.txNodeId == p.origTxNodeId:  # heard directly from the original sender, so it is retransmitting
+                if not nh.is_queued(p.seq) and not self.relay_next_hop(p) and p.destId == self.nodeid and p.wantAck and not p.isAck:
+                    self.send_ack_next_hop(p)
+            elif p.nextHop != self.nodeid and not (self.is_router or self.is_repeater):
+                nh.cancel_queued(p.seq)  # someone else relayed it and we were not asked to
+            return
+
+        if p.isAck:
+            self.learn_next_hop(p)
+            nh.cancel_queued(p.requestId)
+            self.stop_relay_retransmission(p.requestId)
+            if p.destId == self.nodeid:
+                for sentPacket in self.packets:
+                    if sentPacket.origTxNodeId == self.nodeid and sentPacket.seq == p.requestId:
+                        logger.debug(f"{self.env.now:.3f} Node {self.nodeid} received real ACK.")
+                        sentPacket.ackReceived = True
+                if p.nextHop == self.nodeid and p.hopLimit > 0:
+                    self.send_zero_hop_ack(p)  # the relayer retransmits unless it knows that we received it
+                return
+        elif p.destId == self.nodeid:
+            if p.wantAck:
+                self.send_ack_next_hop(p)
+            elif p.nextHop == self.nodeid and p.hopLimit > 0:
+                self.send_zero_hop_ack(p)
+            return
+        self.relay_next_hop(p)
+
+    def relay_next_hop(self, p):
+        """Relay a packet if we are its next hop, or it has no next hop. Returns whether it was relayed."""
+        if p.destId == self.nodeid or p.hopLimit <= 0 or self.is_client_mute:
+            return False
+        if p.nextHop is not None and p.nextHop != self.nodeid:
+            return False
+        logger.debug(f"{self.env.now:.3f} Node {self.nodeid} relays received packet {p.seq} (next hop {p.nextHop})")
+        pNew = MeshPacket(self.conf, self.nodes, p.origTxNodeId, p.destId, self.nodeid, p.packetLen, p.seq, p.genTime, p.wantAck, p.isAck, p.requestId, self.env.now, self.connectivity_map, self.baseline_pathloss_matrix)
+        pNew.hopLimit = p.hopLimit - 1
+        self.my_stats.packetsRebroadcast += 1
+        if p.nextHop is not None:  # we choose the next hop from our own knowledge; a flooded packet stays flooded
+            pNew.nextHop = self.nh.table.get(p.destId)
+            pNew.relayRetx = pNew.nextHop is not None and (pNew.hopLimit > 0 or pNew.wantAck)
+        self.packets.append(pNew)
+        self.schedule_transmission(pNew)
+        return True
+
+    def send_ack_next_hop(self, p):
+        last = self.nh.ackQueued.get(p.seq)
+        if last is not None and not last.transmitted:  # an ACK for this message is still waiting to be sent
+            return
+        logger.debug(f"{self.env.now:.3f} Node {self.nodeid} sends an ACK for {p.seq}.")
+        messageSeq = self.messageSeq.get()
+        self.messages.append(MeshMessage(self.nodeid, p.origTxNodeId, self.env.now, messageSeq))
+        pAck = MeshPacket(self.conf, self.nodes, self.nodeid, p.origTxNodeId, self.nodeid, self.conf.ACKLENGTH, messageSeq, self.env.now, False, True, p.seq, self.env.now, self.connectivity_map, self.baseline_pathloss_matrix)
+        pAck.nextHop = self.nh.table.get(p.origTxNodeId)
+        pAck.relayRetx = pAck.nextHop is not None and pAck.hopLimit > 0
+        self.nh.ackQueued[p.seq] = pAck
+        self.packets.append(pAck)
+        self.schedule_transmission(pAck)
+
+    def send_zero_hop_ack(self, p):
+        """ACK a packet that was relayed to us as the next hop, with hop limit 0, so that the relayer stops retransmitting."""
+        messageSeq = self.messageSeq.get()
+        self.messages.append(MeshMessage(self.nodeid, p.origTxNodeId, self.env.now, messageSeq))
+        pAck = MeshPacket(self.conf, self.nodes, self.nodeid, p.origTxNodeId, self.nodeid, self.conf.ACKLENGTH, messageSeq, self.env.now, False, True, p.seq, self.env.now, self.connectivity_map, self.baseline_pathloss_matrix)
+        pAck.hopLimit = 0
+        pAck.nextHop = self.nh.table.get(p.origTxNodeId)
+        self.packets.append(pAck)
+        self.schedule_transmission(pAck)
+
+    def learn_next_hop(self, ack):
+        """Set the next hop towards the sender of an ACK to its relayer, if that node also relayed the message we are
+        acknowledged for (a node that heard us), or if we were the only relayer and the ACK came directly from the sender.
+        This ensures that a next hop is only set when there is a two-way connection.
+        """
+        relayedBy = self.nh.relayedBy.get(ack.requestId, [])
+        relayer = ack.txNodeId
+        directFromSender = ack.txNodeId == ack.origTxNodeId
+        if (self.nodeid in relayedBy and relayer in relayedBy) or (directFromSender and relayedBy == [self.nodeid]):
+            if self.nh.table.get(ack.origTxNodeId) != relayer:
+                logger.debug(f"{self.env.now:.3f} Node {self.nodeid} sets next hop of {ack.origTxNodeId} to {relayer}")
+                self.nh.table[ack.origTxNodeId] = relayer
+
+    def stop_relay_retransmission(self, seq):
+        record = self.nh.retransmissions.pop(seq, None)
+        if record is not None:
+            record.stopped = True
+            if record.retries_sent:
+                for packet in self.packets:
+                    if packet.txNodeId == self.nodeid and packet.seq == seq and not packet.transmitted:
+                        packet.cancelled = True
+            if record.changed is not None and not record.changed.triggered:
+                record.changed.succeed()
+
+    def extend_retransmission_timers(self, duration, exclude_seq=None):
+        for seq, record in self.nh.retransmissions.items():
+            if seq != exclude_seq:
+                record.deadline += duration
+                if not record.changed.triggered:
+                    record.changed.succeed()
+
+    def start_retransmission(self, packet, attempts, origin):
+        self.stop_relay_retransmission(packet.seq)
+        record = RetransmissionRecord(origin)
+        record.retries_left = attempts - 1
+        record.deadline = self.env.now + get_retransmission_msec(self, packet)
+        record.changed = self.env.event()
+        self.nh.retransmissions[packet.seq] = record
+        record.process = self.env.process(self.retransmit(packet, record))
+        self.track_process(record.process)
+
+    def retransmit(self, packet, record):
+        while not record.stopped:
+            if self.env.now < record.deadline:
+                if record.changed.triggered:
+                    record.changed = self.env.event()
+                yield self.env.timeout(record.deadline - self.env.now) | record.changed
+                continue
+            if record.retries_left == 0:
+                del self.nh.retransmissions[packet.seq]
+                return
+
+            pNew = MeshPacket(self.conf, self.nodes, packet.origTxNodeId, packet.destId, self.nodeid, packet.packetLen, packet.seq, packet.genTime, packet.wantAck, packet.isAck, packet.requestId, self.env.now, self.connectivity_map, self.baseline_pathloss_matrix)
+            pNew.hopLimit = packet.hopLimit
+            if self.uses_next_hop(pNew):
+                if record.retries_left == 1:
+                    self.nh.table.pop(packet.destId, None)
+                else:
+                    pNew.nextHop = self.nh.table.get(packet.destId)
+            record.retries_left -= 1
+            record.retries_sent += 1
+            self.packets.append(pNew)
+            self.schedule_transmission(pNew, is_retry=True)
+            record.deadline = self.env.now + get_retransmission_msec(self, packet)
 
     def get_stats(self) -> MeshNodeStats:
         """Get internally-tracked statistics/data. Only valid after the sim ends.

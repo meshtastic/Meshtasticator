@@ -3,7 +3,7 @@ from enum import Enum
 class Config:
 
     class ROUTER_TYPE(Enum):
-        MANAGED_FLOOD = 'MANAGED_FLOOD'
+        MESHTASTIC = 'MESHTASTIC'  # Meshtastic 2.6+: flood broadcasts, use next-hop routing for DMs
 
     def __init__(self):
         self.MODEL = 5  # Path loss model to use (see README)
@@ -20,7 +20,6 @@ class Config:
         ### Meshtastic specific ###
         self.hopLimit = 3  # default 3
         self.router = False  # set role of each node as router (True) or normal client (False)
-        self.maxRetransmission = 3  # default 3 -- not configurable by Meshtastic
         ### End of Meshtastic specific ###
 
         self.ONE_SECOND_INTERVAL = 1000
@@ -38,7 +37,8 @@ class Config:
         self.SIMTIME = 30 * self.ONE_MIN_INTERVAL  # duration of one simulation in ms
         self.INTERFERENCE_LEVEL = 0.05  # chance that at a given moment there is already a LoRa packet being sent on your channel, outside of the Meshtastic traffic. Given in a ratio from 0 to 1.
         self.COLLISION_DUE_TO_INTERFERENCE = False
-        self.DMs = False  # Set True for sending DMs (with random destination), False for broadcasts
+        self.NEXT_HOP_PRESEEDED = True  # Next-hop router: set up next hops to all reachable nodes before the simulation starts (False: only learn them from ACKs)
+        self.BROADCAST_PERCENTAGE = 100  # Percentage of generated messages sent as broadcasts; the rest are DMs
         # from firmware RegionInfo regions[] in src/mesh/RadioInterface.cpp
         self.regions = {
             "US": {
@@ -414,7 +414,7 @@ class Config:
         ############################
         # This can also be overwritten by scenarios defined in batchSim.py
         # or by passing this as the second command line param to loraMesh.py
-        self.SELECTED_ROUTER_TYPE = self.ROUTER_TYPE.MANAGED_FLOOD
+        self.SELECTED_ROUTER_TYPE = self.ROUTER_TYPE.MESHTASTIC
 
         #####################################################
         ####### ASYMMETRIC LINK SIMULATION VARIABLES ########

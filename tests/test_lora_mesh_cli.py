@@ -112,6 +112,17 @@ class TestLoraMeshCli(unittest.TestCase):
         self.assertIn("--simtime-seconds must be at least 0.01 seconds", simtime_error)
         self.assertIn("--period-seconds must be at least 0.01 seconds", period_error)
 
+    def test_broadcast_percentage_override_and_validation(self):
+        conf = Config()
+        self.parse_quietly(conf, ["2", "--no-gui", "--broadcast-percentage", "10"])
+        self.assertEqual(conf.BROADCAST_PERCENTAGE, 10)
+        for value in ("-1", "101", "nan"):
+            error = self.assert_parser_rejects(conf, ["2", "--broadcast-percentage", value])
+            self.assertIn("--broadcast-percentage must be between 0 and 100", error)
+            self.assertEqual(conf.BROADCAST_PERCENTAGE, 10)
+        self.parse_quietly(conf, ["2", "--no-gui"])
+        self.assertEqual(conf.BROADCAST_PERCENTAGE, 100)
+
     def test_no_gui_run_does_not_import_gui_module(self):
         script = textwrap.dedent(
             """\

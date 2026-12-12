@@ -9,10 +9,11 @@ import numpy as np
 from lib.config import Config
 from lib.discrete_event_sim_components import SimulationState, SimulationDataTracking
 from lib.node import MeshNode, NodeConfig
+from lib.next_hop import seed_next_hop_tables
 
 if TYPE_CHECKING:
     from lib.gui import Graph
-from lib.packet import MeshPacket
+from lib.packet import MeshPacket, NODENUM_BROADCAST
 from lib.phy import estimate_path_loss
 
 logger = logging.getLogger(__name__)
@@ -56,25 +57,27 @@ class SimulationResults:
         """
         # replicate result enrichment/calculation from loraMesh.py and batchSim.py
         nodes = self.results["nodes"]
-        packets = self.results["packets"]
+        packets = [p for p in self.results["packets"] if p.transmitted]
         sent = len(packets)
-        if conf.DMs:
-            self.results["potentialReceivers"] = sent
-        else:
-            self.results["potentialReceivers"] = sent * (conf.NR_NODES - 1)
+        self.results["potentialReceivers"] = sum(
+            conf.NR_NODES - 1 if p.destId == NODENUM_BROADCAST else 1 for p in packets
+        )
         self.results["sent"] = sent
 
         # TODO: inefficient. Have nodes keep counters for these and just collect them
-        self.results["nrCollisions"] = sum([1 for p in packets for n in nodes if p.collidedAtN[n.nodeid] is True])
+        self.results["nrCollisions"] = sum([1 for p in packets for n in nodes if p.sensedByN[n.nodeid] and p.collidedAtN[n.nodeid]])
         self.results["nrSensed"] = sum([1 for p in packets for n in nodes if p.sensedByN[n.nodeid] is True])
         self.results["nrReceived"] = sum([1 for p in packets for n in nodes if p.receivedAtN[n.nodeid] is True])
         self.results["nrUseful"] = sum([n.usefulPackets for n in nodes])
+        eligible = self.results["reachableDeliveryEligible"]
+        delivered = self.results["reachableDeliveryCount"]
+        self.results["reachableDeliveryRate"] = delivered / eligible if eligible else np.nan
 
         self.results["meanDelay"] = np.nanmean(self.results["delays"])
 
         # various division-by-0 guarded calculations
-        if conf.NR_NODES != 0 and conf.SIMTIME != 0:
-            self.results["txAirUtilizationRate"] = sum([n.txAirUtilization for n in nodes])/conf.NR_NODES/conf.SIMTIME
+        if conf.NR_NODES != 0 and self.results["simulationDuration"] != 0:
+            self.results["txAirUtilizationRate"] = sum([n.txAirUtilization for n in nodes])/conf.NR_NODES/self.results["simulationDuration"]
         else:
             self.results["txAirUtilizationRate"] = np.nan
 
@@ -123,6 +126,11 @@ class DiscreteEventSim:
         self.conf = copy.deepcopy(conf) # have our own copy so our setup_asymmetric_links doesn't change whatever config we've been passed.
         self.node_configs = node_configs
 
+        if not 0 <= self.conf.BROADCAST_PERCENTAGE <= 100:
+            raise ValueError("BROADCAST_PERCENTAGE must be between 0 and 100")
+        if self.conf.BROADCAST_PERCENTAGE < 100 and len(node_configs) < 2:
+            raise ValueError("Direct messages require at least two nodes")
+
         # reset MeshPacket class variables
         MeshPacket.seed_asym_rng(self.conf.SEED)
         MeshPacket.reset_packet_counter()
@@ -131,7 +139,7 @@ class DiscreteEventSim:
         self.mutated_state = SimulationState(self.conf, self.env)
 
         # stats & data tracking
-        self.data_tracking = SimulationDataTracking()
+        self.data_tracking = SimulationDataTracking(self.conf, self.mutated_state.nodes)
 
         # note: we allow user to specify if graphing will happen or not
         self.graph = graph
@@ -168,8 +176,19 @@ class DiscreteEventSim:
             self.env.process(run_graph_updates(self.env, self.graph, self.mutated_state.nodes, self.conf.ONE_MIN_INTERVAL))
         self.conf.update_router_dependencies()
 
+        if self.conf.SELECTED_ROUTER_TYPE == self.conf.ROUTER_TYPE.MESHTASTIC and self.conf.NEXT_HOP_PRESEEDED:
+            seed_next_hop_tables(self.conf, self.mutated_state.nodes)
+
     def run_simulation(self):
         self.env.run(until=self.conf.SIMTIME)
+        # Settle all events at each timestamp before checking for quiescence:
+        # packet-end notifications can schedule new rebroadcasts or ACKs.
+        while True:
+            while self.env.peek() == self.env.now:
+                self.env.step()
+            if not any(n.pendingTransmissions or n.pendingReliableMessage for n in self.mutated_state.nodes):
+                break
+            self.env.step()
 
     def get_env(self) -> SimpyEnvironment:
         """get a reference to the Sim's SimPy Environment.
@@ -185,6 +204,7 @@ class DiscreteEventSim:
         # expect to use this very soon
         #node_stats = [n.get_stats() for n in self.mutated_state.nodes]
 
+        eligible, delivered = self.data_tracking.reachable_deliveries.counts()
         first_order_results = {
             "packets": self.mutated_state.packets,
             "packetsAtN": self.mutated_state.packetsAtN,
@@ -194,6 +214,10 @@ class DiscreteEventSim:
             "totalPairs": self.data_tracking.totalPairs,
             "noLinks": self.data_tracking.noLinks,
             "nodes": self.mutated_state.nodes,
+            "simulationDuration": self.env.now,
+            "graceDuration": max(0, self.env.now - self.conf.SIMTIME),
+            "reachableDeliveryEligible": eligible,
+            "reachableDeliveryCount": delivered,
         }
         results = SimulationResults(first_order_results)
         results.finalize(self.conf)
