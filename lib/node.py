@@ -597,8 +597,11 @@ class MeshNode:
         # the relayer fell back to flooding
         wasFallback = (seenBefore and p.nextHop is None and p.seq not in nh.floodSeen and p.seq not in nh.ourTxHopLimit
                        and nh.firstNextHop.get(p.seq) not in (None, self.nodeid))
+        previousHopLimit = nh.receivedHopLimit.get(p.seq)
+        upstreamRetry = previousHopLimit is not None and p.hopLimit >= previousHopLimit
         if not seenBefore:
             nh.firstNextHop[p.seq] = p.nextHop
+            nh.receivedHopLimit[p.seq] = p.hopLimit
         if p.nextHop is None:
             nh.floodSeen.add(p.seq)
         nh.note_reception(self.nodeid, p)
@@ -609,15 +612,15 @@ class MeshNode:
             return
 
         if seenBefore:
-            self.stop_relay_retransmission(p.seq)  # the packet was heard being (re)transmitted
-            if wasFallback:
+            if p.destId == self.nodeid and p.wantAck and not p.isAck:
+                self.send_ack_next_hop(p)
+            elif wasFallback or upstreamRetry or (p.nextHop == self.nodeid and p.seq not in nh.ourTxHopLimit):
                 if not nh.is_queued(p.seq):
                     self.relay_next_hop(p)
-            elif p.txNodeId == p.origTxNodeId:  # heard directly from the original sender, so it is retransmitting
-                if not nh.is_queued(p.seq) and not self.relay_next_hop(p) and p.destId == self.nodeid and p.wantAck and not p.isAck:
-                    self.send_ack_next_hop(p)
-            elif p.nextHop != self.nodeid and not (self.is_router or self.is_repeater):
-                nh.cancel_queued(p.seq)  # someone else relayed it and we were not asked to
+            else:
+                self.stop_relay_retransmission(p.seq)
+                if p.nextHop != self.nodeid and not (self.is_router or self.is_repeater):
+                    nh.cancel_queued(p.seq)
             return
 
         if p.isAck:
@@ -649,12 +652,13 @@ class MeshNode:
         logger.debug(f"{self.env.now:.3f} Node {self.nodeid} relays received packet {p.seq} (next hop {p.nextHop})")
         pNew = MeshPacket(self.conf, self.nodes, p.origTxNodeId, p.destId, self.nodeid, p.packetLen, p.seq, p.genTime, p.wantAck, p.isAck, p.requestId, self.env.now, self.connectivity_map, self.baseline_pathloss_matrix)
         pNew.hopLimit = p.hopLimit - 1
+        self.nh.receivedHopLimit[p.seq] = p.hopLimit
         self.my_stats.packetsRebroadcast += 1
         if p.nextHop is not None:  # we choose the next hop from our own knowledge; a flooded packet stays flooded
             pNew.nextHop = self.nh.table.get(p.destId)
             pNew.relayRetx = pNew.nextHop is not None and (pNew.hopLimit > 0 or pNew.wantAck)
         self.packets.append(pNew)
-        self.schedule_transmission(pNew)
+        self.schedule_transmission(pNew, is_retry=p.seq in self.nh.retransmissions)
         return True
 
     def send_ack_next_hop(self, p):

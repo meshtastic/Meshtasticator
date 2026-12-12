@@ -20,6 +20,7 @@ class NextHopState:
         self.table = {}  # destination node id -> next hop node id
         self.relayedBy = {}  # sequence number -> us and nodes heard relaying our transmission of it, newest first
         self.ourTxHopLimit = {}  # sequence number -> hop limit of our transmission of it
+        self.receivedHopLimit = {}  # sequence number -> hop limit of the copy selected for relaying
         self.firstNextHop = {}  # sequence number -> next hop of the first copy we received
         self.floodSeen = set()  # sequence numbers of which we saw a copy without next-hop preference
         self.retransmissions = {}  # sequence number -> record of a pending intermediate retransmission

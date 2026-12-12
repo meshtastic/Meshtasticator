@@ -7,7 +7,7 @@ from lib.config import Config
 from lib.discrete_event_sim import DiscreteEventSim
 from lib.next_hop import build_next_hop_tables, RetransmissionRecord, NUM_RELIABLE_RETX
 from lib.node import MESHTASTIC_ROLE, NodeConfig
-from lib.packet import NODENUM_BROADCAST
+from lib.packet import MeshPacket, NODENUM_BROADCAST
 from lib.phy import estimate_path_loss
 from lib.point import Point
 
@@ -132,6 +132,83 @@ class SimHelpers:
 
 
 class TestNextHopSim(SimHelpers, unittest.TestCase):
+    def relay_packet(self, sim, tx, next_hop, hop_limit, seq=99):
+        nodes = sim.mutated_state.nodes
+        sender = nodes[tx]
+        packet = MeshPacket(sim.conf, nodes, 0, 3, tx, sim.conf.PACKETLENGTH, seq,
+                            0, True, False, None, sim.env.now, sender.connectivity_map,
+                            sender.baseline_pathloss_matrix)
+        packet.nextHop = next_hop
+        packet.hopLimit = hop_limit
+        return packet
+
+    def test_upstream_retries_preserve_queued_forward_and_fallback_timer(self):
+        _, sim = self.make_sim(Config.ROUTER_TYPE.MESHTASTIC, line(4, self.d))
+        node = sim.mutated_state.nodes[2]
+        packet = self.relay_packet(sim, 1, 2, 2)
+        node.receive_next_hop(packet, seenBefore=False)
+        queued = node.nh.queued[packet.seq][0]
+        record = node.nh.retransmissions[packet.seq]
+
+        node.receive_next_hop(self.relay_packet(sim, 1, 2, 2), seenBefore=True)
+        self.assertFalse(queued.cancelled)
+        self.assertIs(node.nh.retransmissions[packet.seq], record)
+        self.assertFalse(record.stopped)
+        self.assertEqual(len(node.nh.queued[packet.seq]), 1)
+
+        with patch("lib.node.is_channel_active", return_value=False), \
+             patch("lib.node.set_transmit_delay", return_value=1), \
+             patch.object(node.bc_pipe, "put"):
+            sim.env.run(until=queued.timeOnAir + 2)
+            self.assertTrue(queued.transmitted)
+            node.receive_next_hop(self.relay_packet(sim, 1, 2, 2), seenBefore=True)
+            self.assertIs(node.nh.retransmissions[packet.seq], record)
+            self.assertEqual(len(node.nh.queued[packet.seq]), 1)
+            sim.env.run(until=record.deadline + 2)
+        sent = [p for p in node.packets if p.seq == packet.seq and p.txNodeId == 2 and p.transmitted]
+        self.assertEqual([p.nextHop for p in sent], [3, 3, None])
+
+    def test_downstream_duplicate_stops_timer_and_cancels_queued_forward(self):
+        _, sim = self.make_sim(Config.ROUTER_TYPE.MESHTASTIC, line(4, self.d))
+        node = sim.mutated_state.nodes[2]
+        packet = self.relay_packet(sim, 1, 2, 2)
+        node.receive_next_hop(packet, seenBefore=False)
+        queued = node.nh.queued[packet.seq][0]
+        record = node.nh.retransmissions[packet.seq]
+
+        node.receive_next_hop(self.relay_packet(sim, 3, None, 1), seenBefore=True)
+        self.assertTrue(queued.cancelled)
+        self.assertTrue(record.stopped)
+        self.assertNotIn(packet.seq, node.nh.retransmissions)
+
+    def test_selected_next_hop_relays_after_overhearing_earlier_copy(self):
+        _, sim = self.make_sim(Config.ROUTER_TYPE.MESHTASTIC, line(4, self.d))
+        node = sim.mutated_state.nodes[2]
+        node.receive_next_hop(self.relay_packet(sim, 0, 1, 3), seenBefore=False)
+        self.assertNotIn(99, node.nh.queued)
+        packet = self.relay_packet(sim, 1, 2, 2)
+        node.receive_next_hop(packet, seenBefore=True)
+        queued = node.nh.queued[99][0]
+        record = node.nh.retransmissions[99]
+        node.receive_next_hop(packet, seenBefore=True)
+        self.assertFalse(queued.cancelled)
+        self.assertIs(node.nh.retransmissions[99], record)
+
+    def test_destination_reacks_duplicate_from_relay_without_redelivery(self):
+        _, sim = self.make_sim(Config.ROUTER_TYPE.MESHTASTIC, line(4, self.d))
+        node = sim.mutated_state.nodes[3]
+        packet = self.relay_packet(sim, 2, 3, 1)
+        node.receive_next_hop(packet, seenBefore=False)
+        first_ack = node.nh.ackQueued[packet.seq]
+        node.receive_next_hop(packet, seenBefore=True)
+        self.assertIs(node.nh.ackQueued[packet.seq], first_ack)
+        first_ack.transmitted = True
+        node.receive_next_hop(packet, seenBefore=True)
+        second_ack = node.nh.ackQueued[packet.seq]
+        self.assertIsNot(second_ack, first_ack)
+        self.assertEqual(second_ack.requestId, packet.seq)
+        self.assertEqual(len([p for p in node.packets if p.isAck and p.requestId == packet.seq]), 2)
+
     def test_only_the_next_hops_relay_and_the_message_is_acknowledged(self):
         # line 0-1-2-3-4, and node 5 which hears (only) nodes 1 and 2
         positions = line(5, self.d) + [(1.5 * self.d, 0.5 * self.d)]
