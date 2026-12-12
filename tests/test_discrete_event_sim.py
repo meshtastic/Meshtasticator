@@ -1,5 +1,7 @@
 import random
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import lib.discrete_event_sim
 
@@ -15,6 +17,37 @@ class TestDiscreteEventSim(unittest.TestCase):
     '''
     # TODO: add many more tests for SimulationResults, especially finalize method
 
+    def test_connectivity_map_handles_packet_offsets_and_cad_threshold(self):
+        from lib.config import Config
+        from lib.packet import MeshPacket, NODENUM_BROADCAST
+        from lib.point import Point
+
+        conf = Config()
+        conf.NR_NODES = 2
+        conf.MODEL_ASYMMETRIC_LINKS = True
+        nodes = [
+            SimpleNamespace(nodeid=i, position=Point(i, 0, 0), antennaGain=0, hopLimit=3)
+            for i in range(2)
+        ]
+        baseline_loss = conf.PTX - conf.current_preset["sensitivity"] + 9
+        pathloss_matrix = [[0, baseline_loss], [baseline_loss, 0]]
+        for offset, sensed, detected in (
+            (-10, True, True), (-9, True, True), (-7, False, True),
+            (-6, False, True), (10, False, False),
+        ):
+            with self.subTest(offset=offset):
+                results = []
+                for enabled in (False, True):
+                    conf.ENABLE_CONNECTIVITY_MAP = enabled
+                    with self.assertNoLogs("lib.packet", level="WARNING"), \
+                         patch("lib.packet.estimate_path_loss", return_value=baseline_loss), \
+                         patch.object(MeshPacket.asym_rng, "gauss", return_value=offset) as sample:
+                        packet = MeshPacket(conf, nodes, 0, NODENUM_BROADCAST, 0, 10, 1, 0,
+                                            False, False, None, 0, {0: set(), 1: set()}, pathloss_matrix)
+                    sample.assert_called_once()
+                    results.append((packet.sensedByN[1], packet.detectedByN[1]))
+                self.assertEqual(results, [(sensed, detected)] * 2)
+
     def test_simulation_results_finalization(self):
         """SimulationResults is a glorified dictionary, but the finalize
         method does a notable number of simple calculations and makes a
@@ -22,8 +55,8 @@ class TestDiscreteEventSim(unittest.TestCase):
         rudimentary testing with mock types, since it expects lists of
         MeshNode and MeshPacket objects.
         """
-        from lib.config import CONFIG
-        conf = CONFIG
+        from lib.config import Config
+        conf = Config()
 
         # nodes must have attributes:
         # - nodeid (int)
@@ -77,9 +110,12 @@ class TestDiscreteEventSim(unittest.TestCase):
 
         class MockPacket:
             def __init__(self, num_nodes: int):
+                from lib.packet import NODENUM_BROADCAST
+                self.destId = NODENUM_BROADCAST
                 self.collidedAtN = [False for _ in range(num_nodes)]
                 self.sensedByN = [False for _ in range(num_nodes)]
                 self.receivedAtN = [False for _ in range(num_nodes)]
+                self.transmitted = True
 
         # mock situation: 3 nodes who can all mutually see each other, no DMs,
         # moving nodes, asymmetric links (default config)
@@ -107,6 +143,9 @@ class TestDiscreteEventSim(unittest.TestCase):
         r['packets'] = mock_packets
         r['delays'] = [1.0 for _ in range(10)]
         r['messageSeq'] = 10 # total # of messages (not packets)
+        r['simulationDuration'] = conf.SIMTIME
+        r['reachableDeliveryEligible'] = 0
+        r['reachableDeliveryCount'] = 0
 
         r['totalPairs'] = 3
         r['noLinks'] = 0
@@ -118,6 +157,9 @@ class TestDiscreteEventSim(unittest.TestCase):
 
         # keys exist AND are specific good values
         self.assertEqual(sim_results['potentialReceivers'], len(mock_packets) * (conf.NR_NODES - 1), "expected calculation of potential receivers (no DMs)")
+        mock_packets[0].destId = 1
+        sim_results.finalize(conf)
+        self.assertEqual(sim_results['potentialReceivers'], 19)
         self.assertEqual(sim_results['sent'], len(mock_packets), 'expected calculation of sent packets')
         self.assertEqual(sim_results['nrCollisions'], 0, 'expected nr of collisions')
         self.assertEqual(sim_results['nrSensed'], 30, 'expected nr of sensed packets')
@@ -208,8 +250,10 @@ class TestDiscreteEventSim(unittest.TestCase):
 
         from lib.node import default_generate_node_list
 
-        from lib.config import CONFIG
-        conf = CONFIG
+        from lib.config import Config
+        conf = Config()
+        conf.PERIOD = 100 * conf.ONE_SECOND_INTERVAL
+        conf.SIMTIME = 30 * conf.ONE_MIN_INTERVAL
 
         # crucial!! and perhaps a tad fragile
         random.seed(conf.SEED)
@@ -248,32 +292,32 @@ class TestDiscreteEventSim(unittest.TestCase):
         # and modify your changes, or to update the hardcoded "known good"
         # simulation results is up to your judgement for which is
         # appropriate. Be cautious!
-        self.assertEqual(messageSeq, 180, "expected number of messages created")
+        self.assertEqual(messageSeq, 182, "expected number of messages created")
         sent = results['sent']
         potentialReceivers = results['potentialReceivers']
-        self.assertEqual(sent, 834, "expected number of packets sent")
-        self.assertEqual(potentialReceivers, 7506, "expected number of potential receivers")
+        self.assertEqual(sent, 893, "expected number of packets sent")
+        self.assertEqual(potentialReceivers, 8037, "expected number of potential receivers")
 
         nrCollisions = results['nrCollisions']
-        self.assertEqual(nrCollisions, 323, "expected number of collisions")
+        self.assertEqual(nrCollisions, 296, "expected number of collisions")
         nrSensed = results['nrSensed']
-        self.assertEqual(nrSensed, 2895, "expected number of packets sensed")
+        self.assertEqual(nrSensed, 3039, "expected number of packets sensed")
 
         nrReceived = results['nrReceived']
-        self.assertEqual(nrReceived, 2573, "expected number of packets received")
+        self.assertEqual(nrReceived, 2743, "expected number of packets received")
         meanDelay = results['meanDelay']
-        self.assertEqual(round(meanDelay, 2), 6403.13, "expected rounded delay average")
+        self.assertEqual(round(meanDelay, 2), 7507.71, "expected rounded delay average")
         txAirUtilizationRate = results['txAirUtilizationRate']
-        self.assertEqual(round(txAirUtilizationRate * 100, 2), 4.83, "expected rounded average tx air utilization")
+        self.assertEqual(round(txAirUtilizationRate * 100, 2), 5.12, "expected rounded average tx air utilization")
 
         nodeReach = results['nodeReach']
-        self.assertEqual(round(nodeReach*100, 2), 79.57, "expected rounded percentage of nodes reached")
+        self.assertEqual(round(nodeReach*100, 2), 80.22, "expected rounded percentage of nodes reached")
 
         usefulness = results['usefulness']
-        self.assertEqual(round(usefulness*100, 2), 50.1, "expected rounded 'usefulness' percentage")
+        self.assertEqual(round(usefulness*100, 2), 47.90, "expected rounded 'usefulness' percentage")
 
         delayDropped = results['delayDropped']
-        self.assertEqual(delayDropped, 1143, "expected number of packets dropped")
+        self.assertEqual(delayDropped, 1219, "expected number of packets dropped")
         # default config has both asymmetric links and movement enabled
         noLinkRate = results['noLinkRate']
         self.assertEqual(round(noLinkRate * 100, 2), 55.56, "expected rounded percentage of 'no' links")

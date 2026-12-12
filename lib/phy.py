@@ -81,14 +81,16 @@ def power_collision(p1, p2, rx_nodeId):
 
 
 def timing_collision(conf, env, p1, p2):
-    """ assuming p1 is the freshly arrived packet, check if the packet collides 
-        or not (when only the first n - 5 preamble symbols overlap)
-    """
-    Tpreamb = 2 ** p1.sf / (1.0 * p1.bw) * (conf.NPREAM - 5)
-    p1_cs = env.now + Tpreamb
-    if p1_cs < p2.endTime:  # p1 collided with p2 and lost
-        return True
-    return False
+    """Check whether the older packet overlaps the new packet's critical preamble."""
+    preamble_ms = 2 ** p1.sf / p1.bw * (conf.NPREAM - 5) * 1000
+    return env.now + preamble_ms < p2.endTime
+
+
+def link_rssi(conf, tx_node, rx_node):
+    """RSSI in dBm at rx_node of a LoRa transmission by tx_node, as computed for packets."""
+    dist_3d = tx_node.position.euclidean_distance(rx_node.position)
+    loss = estimate_path_loss(conf, dist_3d, conf.FREQ, tx_node.position.z, rx_node.position.z)
+    return conf.PTX + tx_node.antennaGain + rx_node.antennaGain - loss
 
 
 def is_channel_active(node, env):

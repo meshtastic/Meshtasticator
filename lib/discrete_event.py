@@ -4,9 +4,11 @@ import pandas as pd
 import simpy
 
 
-def sim_report(conf, data, subdir, param):
+def sim_report(conf, data, subdir, param, comparison_to=None):
     os.makedirs(os.path.join("out", "report", subdir), exist_ok=True)
-    fname = f"simReport_{conf.MODEM_PRESET}_{param}.csv"
+    router = conf.SELECTED_ROUTER_TYPE.name
+    suffix = f"_vs_{comparison_to.name}" if comparison_to is not None else ""
+    fname = f"simReport_{conf.MODEM_PRESET}_{param}_{router}{suffix}.csv"
     df_new = pd.DataFrame(data)
     df_new.to_csv(os.path.join("out", "report", subdir, fname), index=False)
 

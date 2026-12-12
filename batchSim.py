@@ -17,6 +17,7 @@ import matplotlib.pyplot as plt
 from lib.config import Config
 from lib.common import find_random_position, setup_asymmetric_links
 from lib.discrete_event import BroadcastPipe, sim_report
+from lib.batch_results import paired_differences, summarize_differences
 from lib.discrete_event_sim import DiscreteEventSim
 from lib.gui import Graph, run_graph_updates
 from lib.node import NodeConfig
@@ -36,13 +37,24 @@ SAVE = True
 
 # Add your router types here
 # This leaves room for new experimentation of different routing algorithms
-routerTypes = [conf.ROUTER_TYPE.MANAGED_FLOOD]
+routerTypes = [conf.ROUTER_TYPE.MESHTASTIC]
+
+# Percentage of generated messages that are broadcasts; the remainder are DMs.
+BROADCAST_PERCENTAGE = conf.BROADCAST_PERCENTAGE
 
 # How many times should each combination run
 repetitions = 3
 
 # How many nodes should be simulated in each test
 numberOfNodes = [3, 5, 10, 15, 30]
+
+# Baseline must be included among routerTypes.
+baselineRt = conf.ROUTER_TYPE.MESHTASTIC
+if baselineRt not in routerTypes:
+    raise ValueError("The baseline router must be included in routerTypes")
+
+# Paired comparisons against the baseline.
+pairedComparisons = [(rt, baselineRt) for rt in routerTypes if rt != baselineRt]
 
 
 ###########################################################
@@ -90,15 +102,18 @@ def simulation_progress(env, currentRep, repetitions, endTime):
         minutes = int(timeLeftEst // 60)
         seconds = int(timeLeftEst % 60)
 
-        print(
-            f"\rSimulation {currentRep+1}/{repetitions} progress: "
-            f"{fraction*100:.1f}% | ~{minutes}m{seconds}s left...",
-            end="", flush=True
-        )
-
-        # If done or overshoot
-        if fraction >= 1.0:
-            break
+        if fraction < 1.0:
+            print(
+                f"\rSimulation {currentRep+1}/{repetitions} progress: "
+                f"{fraction*100:.1f}% | ~{minutes}m{seconds}s left...",
+                end="", flush=True
+            )
+        else:
+            print(
+                f"\rSimulation {currentRep+1}/{repetitions}: draining pending traffic "
+                f"({(env.now - endTime)/1000:.0f} simulated seconds)...",
+                end="", flush=True
+            )
 
         # Update references
         lastWallTime = currentWallTime
@@ -117,6 +132,8 @@ meanTxAirUtils_dict = {}
 txAirUtilsStds_dict = {}
 reachability_dict = {}
 reachabilityStds_dict = {}
+reliability_dict = {}
+reliabilityStds_dict = {}
 usefulness_dict = {}
 usefulnessStds_dict = {}
 
@@ -133,6 +150,8 @@ for rt in routerTypes:
     txAirUtilsStds_dict[rt] = []
     reachability_dict[rt] = []
     reachabilityStds_dict[rt] = []
+    reliability_dict[rt] = []
+    reliabilityStds_dict[rt] = []
     usefulness_dict[rt] = []
     usefulnessStds_dict[rt] = []
 
@@ -149,6 +168,7 @@ class TempNode:
 
 
 positions_cache = {}  # (nrNodes, rep) -> list of (x, y)
+paired_results = {}  # (routerType, nrNodes) -> per-repetition metrics
 
 
 for nrNodes in numberOfNodes:
@@ -183,7 +203,7 @@ for nrNodes in numberOfNodes:
 ###########################################################
 
 # Outer loop for each router type
-for rt_i, routerType in enumerate(routerTypes):
+for routerType in routerTypes:
     routerTypeLabel = str(routerType)
 
     # Prepare arrays for the final plot data, one per metric
@@ -195,6 +215,8 @@ for rt_i, routerType in enumerate(routerTypes):
     txAirUtilsStds = []
     reachability = []
     reachabilityStds = []
+    reliability = []
+    reliabilityStds = []
     usefulness = []
     usefulnessStds = []
     noLinkRateAll = []
@@ -203,11 +225,20 @@ for rt_i, routerType in enumerate(routerTypes):
     for p, nrNodes in enumerate(numberOfNodes):
 
         nodeReach = [0 for _ in range(repetitions)]
+        reachableDelivery = [0 for _ in range(repetitions)]
+        reachableEligible = [0 for _ in range(repetitions)]
+        reachableDelivered = [0 for _ in range(repetitions)]
         nodeUsefulness = [0 for _ in range(repetitions)]
         collisionRate = [0 for _ in range(repetitions)]
+        graceDuration = [0 for _ in range(repetitions)]
         meanDelay = [0 for _ in range(repetitions)]
         meanTxAirUtilization = [0 for _ in range(repetitions)]
         noLinkRate = [0 for _ in range(repetitions)]
+        nrCollisions = [0 for _ in range(repetitions)]
+        nrSensed = [0 for _ in range(repetitions)]
+        nrReceived = [0 for _ in range(repetitions)]
+        nrUseful = [0 for _ in range(repetitions)]
+        messageSeq = [0 for _ in range(repetitions)]
 
         print(f"\n[Router: {routerTypeLabel}] Start of {p+1} out of {len(numberOfNodes)} - {nrNodes} nodes")
 
@@ -217,9 +248,10 @@ for rt_i, routerType in enumerate(routerTypes):
             routerTypeConf = Config()
             routerTypeConf.SELECTED_ROUTER_TYPE = routerType
             routerTypeConf.NR_NODES = nrNodes
+            routerTypeConf.BROADCAST_PERCENTAGE = BROADCAST_PERCENTAGE
             routerTypeConf.update_router_dependencies()
 
-            effectiveSeed = rt_i * 10000 + rep
+            effectiveSeed = rep
             routerTypeConf.SEED = effectiveSeed
             random.seed(effectiveSeed)
 
@@ -259,23 +291,27 @@ for rt_i, routerType in enumerate(routerTypes):
             results = sim.get_results()
 
             packets = results["packets"]
-            messageSeq = results["messageSeq"]
+            messageSeq[rep] = results["messageSeq"]
             delays = results["delays"]
             totalPairs = results["totalPairs"]
             noLinks = results["noLinks"]
             nodes = results["nodes"]
 
             # collect second-order results from finalized results
-            nrCollisions = results['nrCollisions']
-            nrSensed = results['nrSensed']
-            nrReceived = results['nrReceived']
-            nrUseful = results['nrUseful']
+            nrCollisions[rep] = results['nrCollisions']
+            nrSensed[rep] = results['nrSensed']
+            nrReceived[rep] = results['nrReceived']
+            nrUseful[rep] = results['nrUseful']
 
             # actually percentages, not rates
             collisionRate[rep] = results['collisionRate'] * 100
             nodeReach[rep] = results['nodeReach'] * 100
+            reachableDelivery[rep] = results['reachableDeliveryRate'] * 100
+            reachableEligible[rep] = results['reachableDeliveryEligible']
+            reachableDelivered[rep] = results['reachableDeliveryCount']
             nodeUsefulness[rep] = results['usefulness'] * 100
 
+            graceDuration[rep] = results['graceDuration']
             meanDelay[rep] = results['meanDelay']
             meanTxAirUtilization[rep] = results['txAirUtilizationRate']
 
@@ -288,6 +324,8 @@ for rt_i, routerType in enumerate(routerTypes):
         collisionsStds.append(np.nanstd(collisionRate))
         reachability.append(np.nanmean(nodeReach))
         reachabilityStds.append(np.nanstd(nodeReach))
+        reliability.append(np.nanmean(reachableDelivery) if np.isfinite(reachableDelivery).any() else np.nan)
+        reliabilityStds.append(np.nanstd(reachableDelivery) if np.isfinite(reachableDelivery).any() else np.nan)
         usefulness.append(np.nanmean(nodeUsefulness))
         usefulnessStds.append(np.nanstd(nodeUsefulness))
         meanDelays.append(np.nanmean(meanDelay))
@@ -295,6 +333,15 @@ for rt_i, routerType in enumerate(routerTypes):
         meanTxAirUtils.append(np.nanmean(meanTxAirUtilization))
         txAirUtilsStds.append(np.nanstd(meanTxAirUtilization))
         noLinkRateAll.append(np.nanmean(noLinkRate))
+        paired_results[(routerType, nrNodes)] = {
+            "CollisionRate": collisionRate,
+            "Reachability": nodeReach,
+            "ReachableDeliveryRate": reachableDelivery,
+            "Usefulness": nodeUsefulness,
+            "meanDelay": meanDelay,
+            "meanTxAirUtil": meanTxAirUtilization,
+            "graceDuration": graceDuration,
+        }
 
         # Saving to file if needed
         if SAVE:
@@ -302,14 +349,18 @@ for rt_i, routerType in enumerate(routerTypes):
             data = {
                 "CollisionRate": collisionRate,
                 "Reachability": nodeReach,
+                "ReachableDeliveryRate": reachableDelivery,
+                "reachableDeliveryEligible": reachableEligible,
+                "reachableDeliveryCount": reachableDelivered,
                 "Usefulness": nodeUsefulness,
+                "graceDuration": graceDuration,
                 "meanDelay": meanDelay,
                 "meanTxAirUtil": meanTxAirUtilization,
                 "nrCollisions": nrCollisions,
                 "nrSensed": nrSensed,
                 "nrReceived": nrReceived,
                 "usefulPackets": nrUseful,
-                "MODEM": routerTypeConf.NR_NODES,
+                "MODEM": routerTypeConf.MODEM_PRESET,
                 "MODEL": routerTypeConf.MODEL,
                 "NR_NODES": routerTypeConf.NR_NODES,
                 "INTERFERENCE_LEVEL": routerTypeConf.INTERFERENCE_LEVEL,
@@ -319,8 +370,11 @@ for rt_i, routerType in enumerate(routerTypes):
                 "MINDIST": routerTypeConf.MINDIST,
                 "SIMTIME": routerTypeConf.SIMTIME,
                 "PERIOD": routerTypeConf.PERIOD,
+                "BROADCAST_PERCENTAGE": routerTypeConf.BROADCAST_PERCENTAGE,
                 "PACKETLENGTH": routerTypeConf.PACKETLENGTH,
                 "nrMessages": messageSeq,
+                "repetition": list(range(repetitions)),
+                "seed": list(range(repetitions)),
                 "SELECTED_ROUTER_TYPE": routerTypeLabel
             }
             subdir = "hopLimit3"
@@ -328,7 +382,9 @@ for rt_i, routerType in enumerate(routerTypes):
 
         # Print summary
         print('Collision rate average:', round(np.nanmean(collisionRate), 2))
+        print('Grace period average (s):', round(np.nanmean(graceDuration) / 1000, 2))
         print('Reachability average:', round(np.nanmean(nodeReach), 2))
+        print('Reachable delivery average (%):', round(reliability[-1], 2))
         print('Usefulness average:', round(np.nanmean(nodeUsefulness), 2))
         print('Delay average:', round(np.nanmean(meanDelay), 2))
         print('Tx air utilization average:', round(np.nanmean(meanTxAirUtilization), 2))
@@ -341,6 +397,8 @@ for rt_i, routerType in enumerate(routerTypes):
     collisionStds_dict[routerType] = collisionsStds
     reachability_dict[routerType] = reachability
     reachabilityStds_dict[routerType] = reachabilityStds
+    reliability_dict[routerType] = reliability
+    reliabilityStds_dict[routerType] = reliabilityStds
     usefulness_dict[routerType] = usefulness
     usefulnessStds_dict[routerType] = usefulnessStds
     meanDelays_dict[routerType] = meanDelays
@@ -354,8 +412,8 @@ for rt_i, routerType in enumerate(routerTypes):
 # Plotting
 ###########################################################
 def router_type_label(rt):
-    if rt == conf.ROUTER_TYPE.MANAGED_FLOOD:
-        return "Managed Flood"
+    if rt == conf.ROUTER_TYPE.MESHTASTIC:
+        return "Meshtastic"
     else:
         return str(rt)
 
@@ -363,7 +421,32 @@ def router_type_label(rt):
 ###########################################################
 # Choose a baseline router type for comparison
 ###########################################################
-baselineRt = conf.ROUTER_TYPE.MANAGED_FLOOD
+paired_metric_units = {
+    "CollisionRate": "pp",
+    "Reachability": "pp",
+    "ReachableDeliveryRate": "pp",
+    "Usefulness": "pp",
+    "meanDelay": "ms",
+    "meanTxAirUtil": "fraction",
+    "graceDuration": "ms",
+}
+paired_summaries = {}
+for rt, base in pairedComparisons:
+    for nrNodes in numberOfNodes:
+        metrics = paired_results[(rt, nrNodes)]
+        baseline = paired_results[(base, nrNodes)]
+        data = {"repetition": list(range(repetitions)), "seed": list(range(repetitions))}
+        print(f"\nPaired differences: {rt.name} - {base.name}, {nrNodes} nodes")
+        for metric, unit in paired_metric_units.items():
+            differences = paired_differences(metrics[metric], baseline[metric])
+            mean, std, count = summarize_differences(differences)
+            paired_summaries[(rt, base, nrNodes, metric)] = (mean, std, count)
+            data[f"{metric}_difference"] = differences
+            print(f"  {metric}: {mean:+.3f} {unit} (SD {std:.3f}, {count} valid pairs)")
+        if SAVE:
+            report_conf = Config()
+            report_conf.SELECTED_ROUTER_TYPE = rt
+            sim_report(report_conf, data, "hopLimit3", nrNodes, comparison_to=base)
 
 
 ###########################################################
@@ -381,32 +464,21 @@ for rt in routerTypes:
         label=router_type_label(rt)
     )
 
-# Now annotate differences for each router type relative to the baseline
-# We want small text near each data point
+# Annotate the mean of the per-repetition differences, not a ratio of means.
 for rt in routerTypes:
     if rt == baselineRt:
         # Skip annotating differences for the baseline itself
         continue
 
     for i, n in enumerate(numberOfNodes):
-        base_val = collisions_dict[baselineRt][i]
-        rt_val   = collisions_dict[rt][i]
-        pct_diff = 0.0
-        # Compute percentage difference relative to baseline
-        if base_val != 0:
-            pct_diff = 100.0 * (rt_val - base_val) / base_val
-
-        plt.text(
-            n, rt_val + 0.5,  # Slight offset so text isn't directly on top of marker
-            f'{pct_diff:.1f}%',
-            ha='center',
-            fontsize=8
-        )
+        mean, std, count = paired_summaries[(rt, baselineRt, n, "CollisionRate")]
+        if count:
+            plt.text(n, collisions_dict[rt][i] + 0.5, f'{mean:+.1f} pp', ha='center', fontsize=8)
 
 plt.xlabel('#nodes')
 plt.ylabel('Collision rate (%)')
 plt.legend()
-plt.title('Collision Rate by Router Type (with % Diff Annotations)')
+plt.title('Collision Rate by Router Type (paired mean difference)')
 
 ###########################################################
 # 2) Average Delay (with annotations)
@@ -429,23 +501,14 @@ for rt in routerTypes:
         continue
 
     for i, n in enumerate(numberOfNodes):
-        base_val = meanDelays_dict[baselineRt][i]
-        rt_val   = meanDelays_dict[rt][i]
-        pct_diff = 0.0
-        if base_val != 0:
-            pct_diff = 100.0 * (rt_val - base_val) / base_val
-
-        plt.text(
-            n, rt_val + 5,  # a small offset in the y-axis
-            f'{pct_diff:.1f}%',
-            ha='center',
-            fontsize=8
-        )
+        mean, std, count = paired_summaries[(rt, baselineRt, n, "meanDelay")]
+        if count:
+            plt.text(n, meanDelays_dict[rt][i] + 5, f'{mean:+.1f} ms', ha='center', fontsize=8)
 
 plt.xlabel('#nodes')
 plt.ylabel('Average delay (ms)')
 plt.legend()
-plt.title('Average Delay by Router Type (with % Diff Annotations)')
+plt.title('Average Delay by Router Type (paired mean difference)')
 
 ###########################################################
 # 3) Average Tx air utilization (with annotations)
@@ -466,23 +529,14 @@ for rt in routerTypes:
         continue
 
     for i, n in enumerate(numberOfNodes):
-        base_val = meanTxAirUtils_dict[baselineRt][i]
-        rt_val   = meanTxAirUtils_dict[rt][i]
-        pct_diff = 0.0
-        if base_val != 0:
-            pct_diff = 100.0 * (rt_val - base_val) / base_val
-
-        plt.text(
-            n, rt_val + 1,  # small offset
-            f'{pct_diff:.1f}%',
-            ha='center',
-            fontsize=8
-        )
+        mean, std, count = paired_summaries[(rt, baselineRt, n, "meanTxAirUtil")]
+        if count:
+            plt.text(n, meanTxAirUtils_dict[rt][i], f'{mean * 100:+.1f} pp', ha='center', fontsize=8)
 
 plt.xlabel('#nodes')
-plt.ylabel('Average Tx air utilization (ms)')
+plt.ylabel('Average Tx air utilization (fraction)')
 plt.legend()
-plt.title('Tx Air Utilization by Router Type (with % Diff Annotations)')
+plt.title('Tx Air Utilization by Router Type (paired mean difference)')
 
 ###########################################################
 # 4) Reachability (with annotations)
@@ -503,23 +557,31 @@ for rt in routerTypes:
         continue
 
     for i, n in enumerate(numberOfNodes):
-        base_val = reachability_dict[baselineRt][i]
-        rt_val   = reachability_dict[rt][i]
-        pct_diff = 0.0
-        if base_val != 0:
-            pct_diff = 100.0 * (rt_val - base_val) / base_val
-
-        plt.text(
-            n, rt_val + 0.5,
-            f'{pct_diff:.1f}%',
-            ha='center',
-            fontsize=8
-        )
+        mean, std, count = paired_summaries[(rt, baselineRt, n, "Reachability")]
+        if count:
+            plt.text(n, reachability_dict[rt][i] + 0.5, f'{mean:+.1f} pp', ha='center', fontsize=8)
 
 plt.xlabel('#nodes')
 plt.ylabel('Reachability (%)')
 plt.legend()
-plt.title('Reachability by Router Type (with % Diff Annotations)')
+plt.title('Reachability by Router Type (paired mean difference)')
+
+plt.figure()
+for rt in routerTypes:
+    plt.errorbar(
+        numberOfNodes, reliability_dict[rt], reliabilityStds_dict[rt],
+        fmt='-o', capsize=3, ecolor='red', elinewidth=0.5, capthick=0.5,
+        label=router_type_label(rt)
+    )
+    if rt != baselineRt:
+        for i, n in enumerate(numberOfNodes):
+            mean, std, count = paired_summaries[(rt, baselineRt, n, "ReachableDeliveryRate")]
+            if count:
+                plt.text(n, reliability_dict[rt][i] + 0.5, f'{mean:+.1f} pp', ha='center', fontsize=8)
+plt.xlabel('#nodes')
+plt.ylabel('Reachable delivery rate (%)')
+plt.legend()
+plt.title('Delivery to Theoretically Reachable Recipients (paired mean difference)')
 
 ###########################################################
 # 5) Usefulness (with annotations)
@@ -540,23 +602,14 @@ for rt in routerTypes:
         continue
 
     for i, n in enumerate(numberOfNodes):
-        base_val = usefulness_dict[baselineRt][i]
-        rt_val   = usefulness_dict[rt][i]
-        pct_diff = 0.0
-        if base_val != 0:
-            pct_diff = 100.0 * (rt_val - base_val) / base_val
-
-        plt.text(
-            n, rt_val + 0.5,
-            f'{pct_diff:.1f}%',
-            ha='center',
-            fontsize=8
-        )
+        mean, std, count = paired_summaries[(rt, baselineRt, n, "Usefulness")]
+        if count:
+            plt.text(n, usefulness_dict[rt][i] + 0.5, f'{mean:+.1f} pp', ha='center', fontsize=8)
 
 plt.xlabel('#nodes')
 plt.ylabel('Usefulness (%)')
 plt.legend()
-plt.title('Usefulness by Router Type (with % Diff Annotations)')
+plt.title('Usefulness by Router Type (paired mean difference)')
 
 ###########################################################
 # 6) Show all the plots at once

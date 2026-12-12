@@ -4,8 +4,10 @@ import matplotlib
 import matplotlib.pyplot as plt
 import yaml
 from matplotlib.widgets import Button, Slider, RadioButtons, TextBox
+from matplotlib.patches import Patch
 
 from lib import phy
+from lib.packet import NODENUM_BROADCAST
 
 try:
     matplotlib.use("TkAgg")
@@ -238,29 +240,35 @@ def run_graph_updates(env, graph, nodes, interval):
 scheduleIdx = 0
 
 def plot_schedule(conf, packets, messages):
+    global scheduleIdx
+    scheduleIdx = 0
+
     def draw_schedule(i):
         t = timeSequences[i]
+        sequences = {m.seq for m in t}
         plt.suptitle('Time schedule {}/{}\nDouble click to continue.'.format(i+1, len(timeSequences)))
         for p in packets:  # collisions
-            if p.seq in [m.seq for m in t]:
+            if p.seq in sequences and p.endTime > 0:
                 for rxId, bool in enumerate(p.collidedAtN):
                     if bool:
                         plt.barh(rxId, p.timeOnAir, left=p.startTime, color='red', edgecolor='r')
         for p in packets:  # transmissions
-            if p.seq in [m.seq for m in t]:
+            if p.seq in sequences and p.endTime > 0:
                 color = 'orange' if p.isAck else 'blue'
                 plt.barh(p.txNodeId, p.timeOnAir, left=p.startTime, color=color, edgecolor='k')
-                plt.text(p.startTime+p.timeOnAir/2, p.txNodeId, str(p.seq), horizontalalignment='center', verticalalignment='center', fontsize=12)
+                label = str(p.origTxNodeId)
+                if p.destId != NODENUM_BROADCAST:
+                    label += f'->{p.destId}'
+                plt.text(p.startTime+p.timeOnAir/2, p.txNodeId, label, horizontalalignment='center', verticalalignment='center', fontsize=12)
         for p in packets:  # receptions
-            if p.seq in [m.seq for m in t]:
+            if p.seq in sequences and p.endTime > 0:
                 for rxId, bool in enumerate(p.receivedAtN):
                     if bool:
                         plt.barh(rxId, p.timeOnAir, left=p.startTime, color='green', edgecolor='green')
-        maxTime = 0
         for m in t:  # message generations
-            plt.arrow(m.genTime, m.origTxNodeId - 0.4, 0, 0.5, head_width=0.02 * (m.endTime - m.genTime), head_length=0.3, fc='k', ec='k')
+            plt.arrow(m.genTime, m.origTxNodeId - 0.4, 0, 0.5, head_width=0.02 * max(0, m.endTime - m.genTime), head_length=0.3, fc='k', ec='k')
             plt.text(m.genTime, m.origTxNodeId + 0.51, str(m.seq), horizontalalignment='center', verticalalignment='center', fontsize=12)
-        maxTime = max([m.endTime for m in t])
+        maxTime = max(max(m.endTime, m.genTime) for m in t)
         minTime = min([m.genTime for m in t])
 
         plt.xlabel('Time (ms)')
@@ -269,29 +277,54 @@ def plot_schedule(conf, packets, messages):
         plt.xlim(minTime - 0.03 * (maxTime - minTime), maxTime)
         plt.show()
 
-    # combine all messages with overlapping packets in one time sequence
-    overlapping = [[m] for m in messages]
+    # Join ACKs to their requests, then combine groups whose time spans overlap.
+    bySeq = {m.seq: m for m in messages}
+    parent = {m.seq: m.seq for m in messages}
+
+    def find(seq):
+        while parent[seq] != seq:
+            parent[seq] = parent[parent[seq]]
+            seq = parent[seq]
+        return seq
+
     for m in messages:
-        m.endTime = max([p.endTime for p in packets if p.seq == m.seq])
-    for m1 in messages:
-        for m2 in messages:
-            if m1 != m2:
-                if m2.genTime <= m1.endTime and m2.endTime > m1.genTime:
-                    overlapping[m1.seq - 1].append(m2)
+        m.endTime = 0
+    for p in packets:
+        if p.seq in bySeq:
+            bySeq[p.seq].endTime = max(bySeq[p.seq].endTime, p.endTime)
+            if p.isAck and p.requestId in bySeq:
+                parent[find(p.seq)] = find(p.requestId)
+
+    groups = {}
+    for m in messages:
+        groups.setdefault(find(m.seq), []).append(m)
+
     timeSequences = []
-    multiples = [[] for _ in overlapping]
-    for ind, o1 in enumerate(overlapping):
-        for o2 in overlapping:
-            if set(o1).issubset(set(o2)):
-                multiples[ind].append(set(o2))
-        maxSet = max(multiples[ind], key=len)
-        if maxSet not in timeSequences:
-            timeSequences.append(maxSet)
-    # do not plot time sequences with messages that were only generated but not sent
-    timeSequences = [t for t in timeSequences if max([m.endTime for m in t]) != 0]
+    latestEnd = 0
+    for group in sorted(groups.values(), key=lambda group: min(m.genTime for m in group)):
+        if not any(m.endTime > 0 for m in group):
+            continue
+        start = min(m.genTime for m in group)
+        end = max(max(m.endTime, m.genTime) for m in group)
+        if timeSequences and start <= latestEnd:
+            timeSequences[-1].extend(group)
+            latestEnd = max(latestEnd, end)
+        else:
+            timeSequences.append(group)
+            latestEnd = end
+
+    if not timeSequences:
+        return
 
     # plot each time sequence
     fig = plt.figure()
+    fig.subplots_adjust(top=0.78)
+    fig.legend(handles=[
+        Patch(facecolor='blue', edgecolor='k', label='Data'),
+        Patch(facecolor='orange', edgecolor='k', label='ACK'),
+        Patch(facecolor='green', edgecolor='green', label='Reception'),
+        Patch(facecolor='red', edgecolor='r', label='Collision'),
+    ], loc='upper center', bbox_to_anchor=(0.5, 0.90), ncol=4, fontsize='small')
     move_figure(fig, 900, 200)
 
     def onclick(event):

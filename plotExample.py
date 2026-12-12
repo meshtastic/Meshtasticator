@@ -11,6 +11,8 @@ except ImportError:
 
 hopLimits = [1, 2, 3, 4, 5, 6, 7]
 nrNodes = [3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25]
+modem = "LONG_FAST"
+router = "MESHTASTIC"
 collisionRates = [[] for _ in hopLimits]
 collisionStds = [[] for _ in hopLimits]
 reachability = [[] for _ in hopLimits]
@@ -25,7 +27,7 @@ txAirUtilsStds = [[] for _ in hopLimits]
 
 for hi, h in enumerate(hopLimits):
     for n in nrNodes:
-        fname = "out/report/hopLimit"+str(h)+"/simReport_5_"+str(n)+".csv"
+        fname = f"out/report/hopLimit{h}/simReport_{modem}_{n}_{router}.csv"
         data = pd.read_csv(fname, header=0)
         collisionRates[hi].append(np.nanmean(data["CollisionRate"]))
         collisionStds[hi].append(np.nanstd(data["CollisionRate"]))

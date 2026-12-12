@@ -73,24 +73,6 @@ class MeshPacket:
             if rx_node.nodeid == self.txNodeId:
                 continue
 
-            # reduce calculations just to plausibly reachable nodes. This is initialized
-            # before sim start, and updated whenever a moving node's position is updated,
-            # so is always an accurate map of what nodes could (with extra margin) even
-            # sense each other.
-            if self.conf.ENABLE_CONNECTIVITY_MAP and not connectivity_map[self.txNodeId].__contains__(rx_node.nodeid):
-                logger.debug(f"{self.now:.3f} skipping {self.txNodeId} -> {rx_node.nodeid} computation. connectivity map: {connectivity_map[self.txNodeId]}")
-                if conf.MODEL_ASYMMETRIC_LINKS:
-                    # Each tx -> rx computation we skip gets the asrm_rng one call out
-                    # of sync between simulations with and without the connectivity
-                    # map optimization. Thus particular tx -> rx calculations
-                    # change between the optimization, which can lead to changes
-                    # in sim behavior between the optimization being on/off, leading
-                    # to inconsistencies beteen the optimization being on/off.
-                    #
-                    # Keep things balanced by 'unnecessarily' calling the rng here.
-                    MeshPacket.asym_rng.gauss(0, conf.MODEL_ASYMMETRIC_LINKS_STDDEV)
-                continue
-
             if self.conf.ENABLE_CONNECTIVITY_MAP:
                 # look up baseline path loss from matrix, since we've already computed it.
                 baseline_pathloss = baseline_pathloss_matrix[self.txNodeId][rx_node.nodeid]
@@ -101,12 +83,20 @@ class MeshPacket:
             if conf.MODEL_ASYMMETRIC_LINKS:
                 offset = MeshPacket.asym_rng.gauss(0, conf.MODEL_ASYMMETRIC_LINKS_STDDEV)
                 logger.debug(f"{self.now:.3f} packet {self.unique_packet_seq} for msg {self.seq} has asym offset {offset} dB")
-                if abs(offset) > conf.CONNECTIVITY_MAP_RSSI_MARGIN:
-                    logger.warning(f"{self.now:.3f} packet {self.unique_packet_counter} has asymmetric RSSI offset {offset} which is outside margin. This will lead to inconsistent results with the connectivity map optimization.")
             else:
                 offset = 0
-            self.LplAtN[rx_node.nodeid] = baseline_pathloss + offset
-            self.rssiAtN[rx_node.nodeid] = self.txpow + self.tx_node.antennaGain + rx_node.antennaGain - self.LplAtN[rx_node.nodeid]
+            pathloss = baseline_pathloss + offset
+            rssi = self.txpow + self.tx_node.antennaGain + rx_node.antennaGain - pathloss
+
+            # A node outside the baseline map can still receive or detect this
+            # particular packet, so skip it only after checking its actual RSSI.
+            if (self.conf.ENABLE_CONNECTIVITY_MAP
+                    and rx_node.nodeid not in connectivity_map[self.txNodeId]
+                    and rssi < min(self.conf.current_preset["sensitivity"], self.conf.current_preset["cad_threshold"])):
+                continue
+
+            self.LplAtN[rx_node.nodeid] = pathloss
+            self.rssiAtN[rx_node.nodeid] = rssi
             if self.rssiAtN[rx_node.nodeid] >= self.conf.current_preset["sensitivity"]:
                 self.sensedByN[rx_node.nodeid] = True
             if self.rssiAtN[rx_node.nodeid] >= self.conf.current_preset["cad_threshold"]:
@@ -116,9 +106,14 @@ class MeshPacket:
         self.timeOnAir = airtime(self.conf, self.sf, self.cr, self.packetLen, self.bw)
         self.startTime = 0
         self.endTime = 0
+        self.transmitted = False
+        self.cancelled = False  # removed from the transmit queue before going on air
+
+        # Next-hop routing: node that should relay this packet (None: no preference, i.e. flood)
+        self.nextHop = None
+        self.relayRetx = False  # the transmitting node watches for the next hop's relay and retransmits once if it does not happen
 
         # Routing
-        self.retransmissions = self.conf.maxRetransmission
         self.ackReceived = False
         self.hopLimit = self.tx_node.hopLimit
 
