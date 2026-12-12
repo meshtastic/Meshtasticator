@@ -8,6 +8,10 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import yaml
 
 from lib.config import Config
 
@@ -185,9 +189,10 @@ class TestLoraMeshCli(unittest.TestCase):
             scenario_filename = os.path.basename(scenario_file.name)
 
         try:
-            nodes, _ = self.parse_quietly(
+            nodes, output = self.parse_quietly(
                 conf,
-                ["--from-file", scenario_filename, "--no-gui", "--period-seconds", "2"],
+                ["--from-file", scenario_filename, "--no-gui", "--period-seconds", "2",
+                 "--broadcast-percentage", "10"],
             )
         finally:
             os.unlink(os.path.join("out", scenario_filename))
@@ -195,6 +200,15 @@ class TestLoraMeshCli(unittest.TestCase):
         self.assertEqual([node.node_id for node in nodes], [0, 1])
         self.assertEqual([node.period for node in nodes], [2000, 2000])
         self.assertEqual(conf.NR_NODES, 2)
+        self.assertEqual(conf.BROADCAST_PERCENTAGE, 10)
+        self.assertIn("Broadcast messages (%): 10.0", output)
+
+        gui = SimpleNamespace(gen_scenario=Mock(return_value=yaml.safe_load(scenario)))
+        with patch.dict(sys.modules, {"lib.gui": gui}):
+            self.parse_quietly(conf, ["--broadcast-percentage", "25"])
+            self.assertEqual(conf.BROADCAST_PERCENTAGE, 25)
+            self.parse_quietly(conf, [])
+            self.assertEqual(conf.BROADCAST_PERCENTAGE, 100)
 
     def test_parse_params_rejects_before_applying_time_overrides(self):
         conf = Config()

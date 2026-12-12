@@ -128,7 +128,6 @@ def parse_params(conf, args=None) -> [NodeConfig]:
         # before that generation, after every parser-only rejection path above.
         conf.NR_NODES = nr_nodes
         conf.PERIOD = period
-        conf.BROADCAST_PERCENTAGE = broadcast_percentage
         random.seed(conf.SEED)
         seeded_for_scenario = True
         config = default_generate_node_list(conf)
@@ -152,6 +151,7 @@ def parse_params(conf, args=None) -> [NodeConfig]:
 
     conf.SIMTIME = simtime
     conf.PERIOD = period
+    conf.BROADCAST_PERCENTAGE = broadcast_percentage
     conf.GUI_ENABLED = gui_enabled
     conf.PLOT = plot_enabled
     conf.NR_NODES = nr_nodes
