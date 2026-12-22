@@ -176,7 +176,7 @@ class DiscreteEventSim:
             self.env.process(run_graph_updates(self.env, self.graph, self.mutated_state.nodes, self.conf.ONE_MIN_INTERVAL))
         self.conf.update_router_dependencies()
 
-        if self.conf.SELECTED_ROUTER_TYPE == self.conf.ROUTER_TYPE.MESHTASTIC and self.conf.NEXT_HOP_PRESEEDED:
+        if self.conf.SELECTED_ROUTER_TYPE.uses_meshtastic_routing and self.conf.NEXT_HOP_PRESEEDED:
             seed_next_hop_tables(self.conf, self.mutated_state.nodes)
 
     def run_simulation(self):

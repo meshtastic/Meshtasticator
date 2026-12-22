@@ -4,6 +4,11 @@ class Config:
 
     class ROUTER_TYPE(Enum):
         MESHTASTIC = 'MESHTASTIC'  # Meshtastic 2.6+: flood broadcasts, use next-hop routing for DMs
+        MESHTASTIC_PR12544 = 'MESHTASTIC_PR12544'  # PR #12544 SNR-based rebroadcast delays
+
+        @property
+        def uses_meshtastic_routing(self):
+            return self in (self.MESHTASTIC, self.MESHTASTIC_PR12544)
 
     def __init__(self):
         self.MODEL = 5  # Path loss model to use (see README)

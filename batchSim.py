@@ -37,7 +37,7 @@ SAVE = True
 
 # Add your router types here
 # This leaves room for new experimentation of different routing algorithms
-routerTypes = [conf.ROUTER_TYPE.MESHTASTIC]
+routerTypes = [conf.ROUTER_TYPE.MESHTASTIC, conf.ROUTER_TYPE.MESHTASTIC_PR12544]
 
 # Percentage of generated messages that are broadcasts; the remainder are DMs.
 BROADCAST_PERCENTAGE = conf.BROADCAST_PERCENTAGE
@@ -46,7 +46,7 @@ BROADCAST_PERCENTAGE = conf.BROADCAST_PERCENTAGE
 repetitions = 3
 
 # How many nodes should be simulated in each test
-numberOfNodes = [3, 5, 10, 15, 30]
+numberOfNodes = [10, 15, 30, 50]
 
 # Baseline must be included among routerTypes.
 baselineRt = conf.ROUTER_TYPE.MESHTASTIC
@@ -414,6 +414,8 @@ for routerType in routerTypes:
 def router_type_label(rt):
     if rt == conf.ROUTER_TYPE.MESHTASTIC:
         return "Meshtastic"
+    if rt == conf.ROUTER_TYPE.MESHTASTIC_PR12544:
+        return "Meshtastic PR #12544"
     else:
         return str(rt)
 

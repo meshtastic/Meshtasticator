@@ -380,7 +380,7 @@ class MeshNode:
 
     def uses_next_hop(self, packet):
         """Next-hop routing is used for direct messages; broadcasts are always flooded."""
-        return self.conf.SELECTED_ROUTER_TYPE == self.conf.ROUTER_TYPE.MESHTASTIC and packet.destId != NODENUM_BROADCAST
+        return self.conf.SELECTED_ROUTER_TYPE.uses_meshtastic_routing and packet.destId != NODENUM_BROADCAST
 
     def track_process(self, process):
         self.pendingTransmissions.add(process)
@@ -577,7 +577,7 @@ class MeshNode:
                 elif not p.destId == self.nodeid and not ackReceived and not realAckReceived and p.hopLimit > 0:
                     self.my_stats.packetsHeard += 1 # packets which could potentially be rebroadcast
                     # FloodingRouter: rebroadcast received packet
-                    if self.conf.SELECTED_ROUTER_TYPE == self.conf.ROUTER_TYPE.MESHTASTIC:
+                    if self.conf.SELECTED_ROUTER_TYPE.uses_meshtastic_routing:
                         if not self.is_client_mute:
                             logger.debug(f"{self.env.now:.3f} Node {self.nodeid} schedules rebroadcast for received packet {p.unique_packet_seq} for msg {p.seq}")
                             self.my_stats.packetsRebroadcast += 1
