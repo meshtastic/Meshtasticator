@@ -116,7 +116,7 @@ def airtime(conf, sf, cr, pl, bw):
 
     Tsym = (2.0 ** sf) / bw
     Tpream = (conf.NPREAM + 4.25) * Tsym
-    payloadSymbNB = 8 + max(math.ceil((8.0 * pl - 4.0 * sf + 28 + 16 - 20 * H) / (4.0 * (sf - 2 * DE))) * (cr + 4), 0)
+    payloadSymbNB = 8 + max(math.ceil((8.0 * pl - 4.0 * sf + 28 + 16 - 20 * H) / (4.0 * (sf - 2 * DE))) * cr, 0)
     Tpayload = payloadSymbNB * Tsym
 
     return (Tpream + Tpayload) * 1000
