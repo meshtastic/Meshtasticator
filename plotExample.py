@@ -17,8 +17,8 @@ collisionRates = [[] for _ in hopLimits]
 collisionStds = [[] for _ in hopLimits]
 reachability = [[] for _ in hopLimits]
 reachabilityStds = [[] for _ in hopLimits]
-usefulness = [[] for _ in hopLimits]
-usefulnessStds = [[] for _ in hopLimits]
+duplicateRates = [[] for _ in hopLimits]
+duplicateRateStds = [[] for _ in hopLimits]
 meanDelays = [[] for _ in hopLimits]
 delayStds = [[] for _ in hopLimits]
 meanTxAirUtils = [[] for _ in hopLimits]
@@ -33,12 +33,13 @@ for hi, h in enumerate(hopLimits):
         collisionStds[hi].append(np.nanstd(data["CollisionRate"]))
         reachability[hi].append(np.nanmean(data["Reachability"]))
         reachabilityStds[hi].append(np.nanstd(data["Reachability"]))
-        usefulness[hi].append(np.nanmean(data["Usefulness"]))
-        usefulnessStds[hi].append(np.nanstd(data["Usefulness"]))
-        meanDelays[h].append(np.nanmean(data["meanDelay"]))
-        delayStds[h].append(np.nanstd(data["meanDelay"]))
-        meanTxAirUtils[h].append(np.nanmean(data["meanTxAirUtil"]))
-        txAirUtilsStds[h].append(np.nanstd(data["meanTxAirUtil"]))
+        duplicateRate = data["DuplicateRate"] if "DuplicateRate" in data else 100 - data["Usefulness"]
+        duplicateRates[hi].append(np.nanmean(duplicateRate))
+        duplicateRateStds[hi].append(np.nanstd(duplicateRate))
+        meanDelays[hi].append(np.nanmean(data["meanDelay"]))
+        delayStds[hi].append(np.nanstd(data["meanDelay"]))
+        meanTxAirUtils[hi].append(np.nanmean(data["meanTxAirUtil"]))
+        txAirUtilsStds[hi].append(np.nanstd(data["meanTxAirUtil"]))
 
 for hi, h in enumerate(hopLimits):
     plt.errorbar(nrNodes, collisionRates[hi], collisionStds[hi], color=plt.cm.Set1(h), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
@@ -55,10 +56,10 @@ plt.ylabel("Reachability (%)")
 
 plt.figure()
 for hi, h in enumerate(hopLimits):
-    plt.errorbar(nrNodes, usefulness[hi], usefulnessStds[hi], color=plt.cm.Set1(h), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
+    plt.errorbar(nrNodes, duplicateRates[hi], duplicateRateStds[hi], color=plt.cm.Set1(h), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
 plt.legend(title="HopLimit")
 plt.xlabel("#nodes")
-plt.ylabel("Usefulness (%)")
+plt.ylabel("Duplicate rate (%)")
 
 plt.figure()
 for hi, h in enumerate(hopLimits):

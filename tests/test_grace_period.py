@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from lib.config import Config
 from lib.discrete_event_sim import DiscreteEventSim, SimulationResults
-from lib.node import MESHTASTIC_ROLE, NodeConfig
+from lib.node import MAX_TX_QUEUE, MESHTASTIC_ROLE, NodeConfig
 from lib.next_hop import NUM_RELIABLE_RETX
 from lib.packet import MeshPacket, NODENUM_BROADCAST
 from lib.point import Point
@@ -23,6 +23,101 @@ class TestGracePeriod(unittest.TestCase):
             for i in range(2)
         ]
         return DiscreteEventSim(conf, configs)
+
+    def make_packet(self, sim, seq, dest=NODENUM_BROADCAST):
+        sender = sim.mutated_state.nodes[0]
+        packet = MeshPacket(sim.conf, sim.mutated_state.nodes, 0, dest, 0,
+                            sim.conf.PACKETLENGTH, seq, sim.env.now, False, False,
+                            None, sim.env.now, sender.connectivity_map,
+                            sender.baseline_pathloss_matrix)
+        sender.packets.append(packet)
+        return packet
+
+    @patch("lib.node.is_channel_active", return_value=False)
+    @patch("lib.node.set_transmit_delay", return_value=25)
+    def test_tx_queue_limit_counts_waiting_not_on_air(self, _delay, _channel):
+        sim = self.make_sim()
+        sim.conf.SIMTIME = 30
+        sender = sim.mutated_state.nodes[0]
+        queued = [self.make_packet(sim, i) for i in range(MAX_TX_QUEUE)]
+        for packet in queued:
+            sender.schedule_transmission(packet)
+        dropped = self.make_packet(sim, MAX_TX_QUEUE)
+        sender.schedule_transmission(dropped)
+        self.assertTrue(dropped.cancelled)
+        self.assertNotIn(dropped, sender.packets)
+        self.assertEqual(len(sender.txQueue), MAX_TX_QUEUE)
+
+        sim.env.run(until=26)
+        self.assertTrue(queued[0].transmitted)
+        self.assertEqual(len(sender.txQueue), MAX_TX_QUEUE - 1)
+        extra = self.make_packet(sim, MAX_TX_QUEUE + 1)
+        sender.schedule_transmission(extra)
+        sim.run_simulation()
+        results = sim.get_results()
+        self.assertTrue(all(p.transmitted for p in queued + [extra]))
+        self.assertAlmostEqual(results["txQueueDropRate"], 1 / 18)
+        self.assertEqual(results["sent"], 17)
+
+    @patch("lib.node.is_channel_active", return_value=False)
+    @patch("lib.node.set_transmit_delay", return_value=25)
+    def test_cancelled_packet_frees_queue_slot(self, _delay, _channel):
+        sim = self.make_sim()
+        sender = sim.mutated_state.nodes[0]
+        queued = [self.make_packet(sim, i, 1) for i in range(MAX_TX_QUEUE)]
+        for packet in queued:
+            sender.schedule_transmission(packet)
+        sender.nh.cancel_queued(queued[0].seq)
+        extra = self.make_packet(sim, MAX_TX_QUEUE, 1)
+        sender.schedule_transmission(extra)
+        sim.run_simulation()
+        self.assertFalse(queued[0].transmitted)
+        self.assertTrue(extra.transmitted)
+        self.assertEqual(sim.get_results()["txQueueDropRate"], 0)
+        self.assertFalse(sender.nh.queued)
+
+    def test_dropped_ack_can_be_queued_again(self):
+        sim = self.make_sim()
+        sender = sim.mutated_state.nodes[0]
+        for i in range(MAX_TX_QUEUE):
+            sender.schedule_transmission(self.make_packet(sim, i))
+        incoming = self.make_packet(sim, 100, 1)
+        sender.packets.remove(incoming)
+        sender.send_ack_next_hop(incoming)
+        dropped_ack = sender.nh.ackQueued[incoming.seq]
+        self.assertTrue(dropped_ack.cancelled)
+        next(iter(sender.txQueue)).cancelled = True
+        sender.send_ack_next_hop(incoming)
+        self.assertIsNot(sender.nh.ackQueued[incoming.seq], dropped_ack)
+        self.assertFalse(sender.nh.ackQueued[incoming.seq].cancelled)
+        self.assertEqual(sender.txQueueDropped, 1)
+
+    def test_rejected_reliable_message_does_not_start_retries(self):
+        sim = self.make_sim()
+        sender = sim.mutated_state.nodes[0]
+        for i in range(MAX_TX_QUEUE):
+            sender.schedule_transmission(self.make_packet(sim, 100 + i))
+        packet = sender.send_packet(1)
+        self.assertTrue(packet.cancelled)
+        self.assertNotIn(packet.seq, sender.nh.retransmissions)
+        self.assertFalse(sender.nh.is_queued(packet.seq))
+        self.assertEqual(sender.txQueueDropped, 1)
+
+    @patch("lib.node.set_transmit_delay", return_value=10000)
+    @patch("lib.node.get_retransmission_msec", return_value=1000)
+    def test_retry_is_dropped_when_queue_fills(self, _retry, _delay):
+        sim = self.make_sim()
+        sender = sim.mutated_state.nodes[0]
+        original = sender.send_packet(1)
+        for i in range(MAX_TX_QUEUE - 1):
+            packet = self.make_packet(sim, 100 + i)
+            packet.origTxNodeId = 1
+            sender.schedule_transmission(packet)
+        sim.env.run(until=1001)
+        self.assertEqual(sender.txQueueDropped, 1)
+        self.assertEqual(sender.txQueueAttempts, MAX_TX_QUEUE + 1)
+        self.assertEqual(sender.nh.retransmissions[original.seq].retries_sent, 1)
+        self.assertEqual(len([p for p in sender.packets if p.seq == original.seq]), 1)
 
     @patch("lib.node.is_channel_active", return_value=False)
     @patch("lib.node.set_transmit_delay", return_value=25)
@@ -202,6 +297,20 @@ class TestGracePeriod(unittest.TestCase):
         sim.run_simulation()
         self.assertEqual(sim.env.now, sim.conf.SIMTIME)
         self.assertTrue(math.isnan(sim.get_results()["reachableDeliveryRate"]))
+        self.assertTrue(math.isnan(sim.get_results()["txQueueDropRate"]))
+        self.assertTrue(math.isnan(sim.get_results()["duplicateRate"]))
+
+    @patch("lib.node.is_channel_active", return_value=False)
+    @patch("lib.node.set_transmit_delay", return_value=1)
+    def test_duplicate_rate_counts_repeated_receptions(self, _delay, _channel):
+        sim = self.make_sim()
+        sender = sim.mutated_state.nodes[0]
+        sender.schedule_transmission(self.make_packet(sim, 100))
+        sender.schedule_transmission(self.make_packet(sim, 100))
+        sim.run_simulation()
+        result = sim.get_results()
+        self.assertEqual(result["nrReceived"], 2)
+        self.assertEqual(result["duplicateRate"], 0.5)
 
     def test_collision_rate_excludes_untransmitted_packets(self):
         sim = self.make_sim()
