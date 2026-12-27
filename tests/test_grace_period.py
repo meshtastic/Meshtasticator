@@ -298,6 +298,19 @@ class TestGracePeriod(unittest.TestCase):
         self.assertEqual(sim.env.now, sim.conf.SIMTIME)
         self.assertTrue(math.isnan(sim.get_results()["reachableDeliveryRate"]))
         self.assertTrue(math.isnan(sim.get_results()["txQueueDropRate"]))
+        self.assertTrue(math.isnan(sim.get_results()["duplicateRate"]))
+
+    @patch("lib.node.is_channel_active", return_value=False)
+    @patch("lib.node.set_transmit_delay", return_value=1)
+    def test_duplicate_rate_counts_repeated_receptions(self, _delay, _channel):
+        sim = self.make_sim()
+        sender = sim.mutated_state.nodes[0]
+        sender.schedule_transmission(self.make_packet(sim, 100))
+        sender.schedule_transmission(self.make_packet(sim, 100))
+        sim.run_simulation()
+        result = sim.get_results()
+        self.assertEqual(result["nrReceived"], 2)
+        self.assertEqual(result["duplicateRate"], 0.5)
 
     def test_collision_rate_excludes_untransmitted_packets(self):
         sim = self.make_sim()

@@ -134,8 +134,8 @@ meanTxAirUtils_dict = {}
 txAirUtilsStds_dict = {}
 reliability_dict = {}
 reliabilityStds_dict = {}
-usefulness_dict = {}
-usefulnessStds_dict = {}
+duplicateRates_dict = {}
+duplicateRateStds_dict = {}
 
 # If you have link asymmetry metrics
 noLinkRate_dict = {}
@@ -152,8 +152,8 @@ for rt in routerTypes:
     txAirUtilsStds_dict[rt] = []
     reliability_dict[rt] = []
     reliabilityStds_dict[rt] = []
-    usefulness_dict[rt] = []
-    usefulnessStds_dict[rt] = []
+    duplicateRates_dict[rt] = []
+    duplicateRateStds_dict[rt] = []
 
     noLinkRate_dict[rt] = []
 
@@ -217,8 +217,8 @@ for routerType in routerTypes:
     txAirUtilsStds = []
     reliability = []
     reliabilityStds = []
-    usefulness = []
-    usefulnessStds = []
+    duplicateRates = []
+    duplicateRateStds = []
     noLinkRateAll = []
 
     # Inner loop for each nrNodes
@@ -229,6 +229,7 @@ for routerType in routerTypes:
         reachableEligible = [0 for _ in range(repetitions)]
         reachableDelivered = [0 for _ in range(repetitions)]
         nodeUsefulness = [0 for _ in range(repetitions)]
+        duplicateRate = [0 for _ in range(repetitions)]
         collisionRate = [0 for _ in range(repetitions)]
         txQueueDropRate = [0 for _ in range(repetitions)]
         graceDuration = [0 for _ in range(repetitions)]
@@ -312,6 +313,7 @@ for routerType in routerTypes:
             reachableEligible[rep] = results['reachableDeliveryEligible']
             reachableDelivered[rep] = results['reachableDeliveryCount']
             nodeUsefulness[rep] = results['usefulness'] * 100
+            duplicateRate[rep] = results['duplicateRate'] * 100
 
             graceDuration[rep] = results['graceDuration']
             meanDelay[rep] = results['meanDelay']
@@ -328,8 +330,8 @@ for routerType in routerTypes:
         txQueueDropStds.append(np.nanstd(txQueueDropRate) if np.isfinite(txQueueDropRate).any() else np.nan)
         reliability.append(np.nanmean(reachableDelivery) if np.isfinite(reachableDelivery).any() else np.nan)
         reliabilityStds.append(np.nanstd(reachableDelivery) if np.isfinite(reachableDelivery).any() else np.nan)
-        usefulness.append(np.nanmean(nodeUsefulness))
-        usefulnessStds.append(np.nanstd(nodeUsefulness))
+        duplicateRates.append(np.nanmean(duplicateRate) if np.isfinite(duplicateRate).any() else np.nan)
+        duplicateRateStds.append(np.nanstd(duplicateRate) if np.isfinite(duplicateRate).any() else np.nan)
         meanDelays.append(np.nanmean(meanDelay))
         delayStds.append(np.nanstd(meanDelay))
         meanTxAirUtils.append(np.nanmean(meanTxAirUtilization))
@@ -340,7 +342,7 @@ for routerType in routerTypes:
             "TxQueueDropRate": txQueueDropRate,
             "Reachability": nodeReach,
             "ReachableDeliveryRate": reachableDelivery,
-            "Usefulness": nodeUsefulness,
+            "DuplicateRate": duplicateRate,
             "meanDelay": meanDelay,
             "meanTxAirUtil": meanTxAirUtilization,
             "graceDuration": graceDuration,
@@ -357,6 +359,7 @@ for routerType in routerTypes:
                 "reachableDeliveryEligible": reachableEligible,
                 "reachableDeliveryCount": reachableDelivered,
                 "Usefulness": nodeUsefulness,
+                "DuplicateRate": duplicateRate,
                 "graceDuration": graceDuration,
                 "meanDelay": meanDelay,
                 "meanTxAirUtil": meanTxAirUtilization,
@@ -390,7 +393,7 @@ for routerType in routerTypes:
         print('Grace period average (s):', round(np.nanmean(graceDuration) / 1000, 2))
         print('Reachability average:', round(np.nanmean(nodeReach), 2))
         print('Reachable delivery average (%):', round(reliability[-1], 2))
-        print('Usefulness average:', round(np.nanmean(nodeUsefulness), 2))
+        print('Duplicate rate average (%):', round(duplicateRates[-1], 2))
         print('Delay average:', round(np.nanmean(meanDelay), 2))
         print('Tx air utilization average:', round(np.nanmean(meanTxAirUtilization), 2))
         if routerTypeConf.MODEL_ASYMMETRIC_LINKS:
@@ -404,8 +407,8 @@ for routerType in routerTypes:
     txQueueDropStds_dict[routerType] = txQueueDropStds
     reliability_dict[routerType] = reliability
     reliabilityStds_dict[routerType] = reliabilityStds
-    usefulness_dict[routerType] = usefulness
-    usefulnessStds_dict[routerType] = usefulnessStds
+    duplicateRates_dict[routerType] = duplicateRates
+    duplicateRateStds_dict[routerType] = duplicateRateStds
     meanDelays_dict[routerType] = meanDelays
     delayStds_dict[routerType] = delayStds
     meanTxAirUtils_dict[routerType] = meanTxAirUtils
@@ -431,7 +434,7 @@ paired_metric_units = {
     "TxQueueDropRate": "pp",
     "Reachability": "pp",
     "ReachableDeliveryRate": "pp",
-    "Usefulness": "pp",
+    "DuplicateRate": "pp",
     "meanDelay": "ms",
     "meanTxAirUtil": "fraction",
     "graceDuration": "ms",
@@ -590,15 +593,15 @@ plt.legend()
 plt.title('Delivery to Theoretically Reachable Recipients')
 
 ###########################################################
-# 5) Usefulness (with annotations)
+# 5) Duplicate rate (with annotations)
 ###########################################################
 
 plt.figure()
 for rt in routerTypes:
     plt.errorbar(
         numberOfNodes,
-        usefulness_dict[rt],
-        usefulnessStds_dict[rt],
+        duplicateRates_dict[rt],
+        np.nan_to_num(duplicateRateStds_dict[rt], nan=0.0),
         fmt='-o', capsize=3, ecolor='red', elinewidth=0.5, capthick=0.5,
         label=router_type_label(rt)
     )
@@ -608,14 +611,14 @@ for rt in routerTypes:
         continue
 
     for i, n in enumerate(numberOfNodes):
-        mean, std, count = paired_summaries[(rt, baselineRt, n, "Usefulness")]
+        mean, std, count = paired_summaries[(rt, baselineRt, n, "DuplicateRate")]
         if count:
-            plt.text(n, usefulness_dict[rt][i] + 0.5, f'{mean:+.1f} pp', ha='center', fontsize=8)
+            plt.text(n, duplicateRates_dict[rt][i] + 0.5, f'{mean:+.1f} pp', ha='center', fontsize=8)
 
 plt.xlabel('#nodes')
-plt.ylabel('Usefulness (%)')
+plt.ylabel('Duplicate rate (%)')
 plt.legend()
-plt.title('Usefulness')
+plt.title('Duplicate Rate')
 
 ###########################################################
 # 6) Show all the plots at once

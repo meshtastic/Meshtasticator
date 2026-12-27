@@ -78,6 +78,10 @@ class RecordingSim(original_sim):
         result.results["txQueueDropRate"] = (
             0.125 + self.conf.SEED * 0.25 if self.conf.NR_NODES == 3 else float("nan")
         )
+        result.results["duplicateRate"] = (
+            0.2 + self.conf.SEED * 0.4 if self.conf.NR_NODES == 3 else float("nan")
+        )
+        result.results["usefulness"] = 1 - result.results["duplicateRate"]
         return result
 sim_module.DiscreteEventSim = RecordingSim
 source = open(batch_path).read()
@@ -91,6 +95,11 @@ drop_plot = next(ax for ax in axes if ax.get_ylabel() == "TX queue drop rate (%)
 assert drop_plot.lines[0].get_ydata()[0] == 25.0
 assert np.isnan(drop_plot.lines[0].get_ydata()[1])
 assert list(drop_plot.containers[0].lines[2][0].get_segments()[0][:, 1]) == [12.5, 37.5]
+duplicate_plot = next(ax for ax in axes if ax.get_ylabel() == "Duplicate rate (%)")
+assert np.isclose(duplicate_plot.lines[0].get_ydata()[0], 40)
+assert np.isnan(duplicate_plot.lines[0].get_ydata()[1])
+assert np.allclose(duplicate_plot.containers[0].lines[2][0].get_segments()[0][:, 1], [20, 60])
+assert not any(ax.get_ylabel() == "Usefulness (%)" for ax in axes)
 assert not any(ax.get_ylabel() == "Reachability (%)" for ax in axes)
 assert any(ax.get_ylabel() == "Reachable delivery rate (%)" for ax in axes)
 for seed in range(2):
@@ -112,11 +121,14 @@ assert settings == {0: 10, 1: 10}
             self.assertEqual(list(results["MODEM"]), ["LONG_FAST", "LONG_FAST"])
             self.assertEqual(list(results["BROADCAST_PERCENTAGE"]), [10, 10])
             self.assertEqual(list(results["TxQueueDropRate"]), [12.5, 37.5])
+            np.testing.assert_allclose(results["DuplicateRate"], [20, 60])
+            np.testing.assert_allclose(results["DuplicateRate"] + results["Usefulness"], 100)
             self.assertIn("Reachability", results)
             self.assertNotIn("txQueueDropped", results)
             self.assertNotIn("txQueueAttempts", results)
             no_attempts = pd.read_csv(out / "simReport_LONG_FAST_5_MESHTASTIC.csv")
             self.assertTrue(no_attempts["TxQueueDropRate"].isna().all())
+            self.assertTrue(no_attempts["DuplicateRate"].isna().all())
 
 
 if __name__ == "__main__":

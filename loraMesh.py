@@ -215,7 +215,7 @@ def run_simulation(conf, node_config):
     txAirUtilizationRate = results['txAirUtilizationRate']
     collisionRate = results['collisionRate']
     nodeReach = results['nodeReach']
-    usefulness = results['usefulness']
+    duplicateRate = results['duplicateRate']
     delayDropped = results['delayDropped']
 
     print("*******************************")
@@ -233,7 +233,7 @@ def run_simulation(conf, node_config):
     print("Delivery to theoretically reachable recipients:",
           round(results['reachableDeliveryRate'] * 100, 2), "%",
           f"({results['reachableDeliveryCount']}/{results['reachableDeliveryEligible']})")
-    print("Percentage of received packets containing new message:", round(usefulness*100, 2))
+    print("Percentage of received packets already known:", round(duplicateRate*100, 2))
     print("Number of packets dropped by delay/hop limit:", delayDropped)
     print("TX queue drop rate (%):", round(results['txQueueDropRate'] * 100, 2))
 

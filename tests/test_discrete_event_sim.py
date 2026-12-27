@@ -170,7 +170,17 @@ class TestDiscreteEventSim(unittest.TestCase):
         self.assertEqual(sim_results['meanDelay'], 1.0, 'expected mean delay')
         self.assertEqual(sim_results['collisionRate'], 0, 'expected calculated collisionRate')
         self.assertEqual(sim_results['usefulness'], 1, 'usefulness is created')
+        self.assertEqual(sim_results['duplicateRate'], 0)
         self.assertEqual(sim_results['delayDropped'], 0, 'expected number of delayDropped')
+
+        for node in mock_nodes:
+            node.usefulPackets = 5
+        sim_results.finalize(conf)
+        self.assertEqual(sim_results['duplicateRate'], 0.5)
+        for node in mock_nodes:
+            node.usefulPackets = 0
+        sim_results.finalize(conf)
+        self.assertEqual(sim_results['duplicateRate'], 1)
 
         # keys exist, not currently checking values
         self.assertIsNotNone(sim_results['txAirUtilizationRate'], 'txAirUtilizationRate is created')

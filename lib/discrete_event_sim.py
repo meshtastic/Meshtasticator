@@ -94,8 +94,10 @@ class SimulationResults:
         if self.results["nrReceived"] != 0:
             usefulness = self.results["nrUseful"]/self.results["nrReceived"]  # nr of packets that delivered to a packet to a new receiver out of all packets sent
             self.results["usefulness"] = usefulness
+            self.results["duplicateRate"] = 1 - usefulness
         else:
             self.results["usefulness"] = np.nan
+            self.results["duplicateRate"] = np.nan
 
         self.results["delayDropped"] = sum(n.droppedByDelay for n in nodes)
         attempts = sum(n.txQueueAttempts for n in nodes)

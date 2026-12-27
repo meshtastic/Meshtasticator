@@ -156,6 +156,7 @@ class TestLoraMeshCli(unittest.TestCase):
 
         self.assertIn("headless ok", completed.stdout)
         self.assertIn("TX queue drop rate (%):", completed.stdout)
+        self.assertIn("Percentage of received packets already known:", completed.stdout)
 
     def test_parse_params_loads_from_file_as_node_configs(self):
         conf = Config()
