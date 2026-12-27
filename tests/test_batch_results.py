@@ -114,7 +114,8 @@ assert settings == {0: 10, 1: 10}
                 cwd=directory, env=env, capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
-            out = Path(directory) / "out/report/hopLimit3"
+            conf = Config()
+            out = Path(directory) / "out" / "report" / f"{conf.ROUTER_TYPE.MESHTASTIC.name}_hopLimit{conf.hopLimit}"
             results = pd.read_csv(out / "simReport_LONG_FAST_3_MESHTASTIC.csv")
             self.assertEqual(list(results["seed"]), [0, 1])
             self.assertEqual(list(results["repetition"]), [0, 1])
