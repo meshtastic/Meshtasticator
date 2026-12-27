@@ -397,7 +397,10 @@ class MeshNode:
         if len(self.txQueue) >= MAX_TX_QUEUE:
             self.txQueueDropped += 1
             packet.cancelled = True
-            self.packets.remove(packet)
+            if self.packets and self.packets[-1] is packet:
+                self.packets.pop()
+            else:
+                self.packets.remove(packet)
             logger.debug(f"{self.env.now:.3f} Node {self.nodeid} drops packet {packet.unique_packet_seq}: TX queue full")
             return
         self.txQueue.add(packet)
