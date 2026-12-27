@@ -53,6 +53,7 @@ import matplotlib
 matplotlib.use("Agg")
 matplotlib.use = lambda *args, **kwargs: None
 import matplotlib.pyplot as plt
+import numpy as np
 plt.show = lambda: None
 from lib.config import Config
 original_init = Config.__init__
@@ -72,13 +73,26 @@ class RecordingSim(original_sim):
         super().__init__(conf, node_configs, graph)
         settings[conf.SEED] = conf.BROADCAST_PERCENTAGE
         tables[(conf.SELECTED_ROUTER_TYPE.name, conf.SEED)] = [dict(n.nh.table) for n in self.mutated_state.nodes]
+    def get_results(self):
+        result = super().get_results()
+        result.results["txQueueDropRate"] = (
+            0.125 + self.conf.SEED * 0.25 if self.conf.NR_NODES == 3 else float("nan")
+        )
+        return result
 sim_module.DiscreteEventSim = RecordingSim
 source = open(batch_path).read()
 import re
 source = re.sub(r"^repetitions = .*", "repetitions = 2", source, flags=re.MULTILINE)
-source = re.sub(r"^numberOfNodes = .*", "numberOfNodes = [3]", source, flags=re.MULTILINE)
+source = re.sub(r"^numberOfNodes = .*", "numberOfNodes = [3, 5]", source, flags=re.MULTILINE)
 source = re.sub(r"^BROADCAST_PERCENTAGE = .*", "BROADCAST_PERCENTAGE = 10", source, flags=re.MULTILINE)
 exec(compile(source, batch_path, "exec"), {"__name__": "__main__"})
+axes = [plt.figure(number).axes[0] for number in plt.get_fignums()]
+drop_plot = next(ax for ax in axes if ax.get_ylabel() == "TX queue drop rate (%)")
+assert drop_plot.lines[0].get_ydata()[0] == 25.0
+assert np.isnan(drop_plot.lines[0].get_ydata()[1])
+assert list(drop_plot.containers[0].lines[2][0].get_segments()[0][:, 1]) == [12.5, 37.5]
+assert not any(ax.get_ylabel() == "Reachability (%)" for ax in axes)
+assert any(ax.get_ylabel() == "Reachable delivery rate (%)" for ax in axes)
 for seed in range(2):
     assert any(tables[("MESHTASTIC", seed)])
 assert settings == {0: 10, 1: 10}
@@ -97,6 +111,12 @@ assert settings == {0: 10, 1: 10}
             self.assertEqual(list(results["repetition"]), [0, 1])
             self.assertEqual(list(results["MODEM"]), ["LONG_FAST", "LONG_FAST"])
             self.assertEqual(list(results["BROADCAST_PERCENTAGE"]), [10, 10])
+            self.assertEqual(list(results["TxQueueDropRate"]), [12.5, 37.5])
+            self.assertIn("Reachability", results)
+            self.assertNotIn("txQueueDropped", results)
+            self.assertNotIn("txQueueAttempts", results)
+            no_attempts = pd.read_csv(out / "simReport_LONG_FAST_5_MESHTASTIC.csv")
+            self.assertTrue(no_attempts["TxQueueDropRate"].isna().all())
 
 
 if __name__ == "__main__":

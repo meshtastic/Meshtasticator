@@ -126,12 +126,12 @@ def simulation_progress(env, currentRep, repetitions, endTime):
 # For example: collisions_dict[ routerType ] = [list of mean collisions, one per nrNodes]
 collisions_dict = {}
 collisionStds_dict = {}
+txQueueDropRates_dict = {}
+txQueueDropStds_dict = {}
 meanDelays_dict = {}
 delayStds_dict = {}
 meanTxAirUtils_dict = {}
 txAirUtilsStds_dict = {}
-reachability_dict = {}
-reachabilityStds_dict = {}
 reliability_dict = {}
 reliabilityStds_dict = {}
 usefulness_dict = {}
@@ -144,12 +144,12 @@ noLinkRate_dict = {}
 for rt in routerTypes:
     collisions_dict[rt] = []
     collisionStds_dict[rt] = []
+    txQueueDropRates_dict[rt] = []
+    txQueueDropStds_dict[rt] = []
     meanDelays_dict[rt] = []
     delayStds_dict[rt] = []
     meanTxAirUtils_dict[rt] = []
     txAirUtilsStds_dict[rt] = []
-    reachability_dict[rt] = []
-    reachabilityStds_dict[rt] = []
     reliability_dict[rt] = []
     reliabilityStds_dict[rt] = []
     usefulness_dict[rt] = []
@@ -209,12 +209,12 @@ for routerType in routerTypes:
     # Prepare arrays for the final plot data, one per metric
     collisions = []
     collisionsStds = []
+    txQueueDropRates = []
+    txQueueDropStds = []
     meanDelays = []
     delayStds = []
     meanTxAirUtils = []
     txAirUtilsStds = []
-    reachability = []
-    reachabilityStds = []
     reliability = []
     reliabilityStds = []
     usefulness = []
@@ -230,6 +230,7 @@ for routerType in routerTypes:
         reachableDelivered = [0 for _ in range(repetitions)]
         nodeUsefulness = [0 for _ in range(repetitions)]
         collisionRate = [0 for _ in range(repetitions)]
+        txQueueDropRate = [0 for _ in range(repetitions)]
         graceDuration = [0 for _ in range(repetitions)]
         meanDelay = [0 for _ in range(repetitions)]
         meanTxAirUtilization = [0 for _ in range(repetitions)]
@@ -305,6 +306,7 @@ for routerType in routerTypes:
 
             # actually percentages, not rates
             collisionRate[rep] = results['collisionRate'] * 100
+            txQueueDropRate[rep] = results['txQueueDropRate'] * 100
             nodeReach[rep] = results['nodeReach'] * 100
             reachableDelivery[rep] = results['reachableDeliveryRate'] * 100
             reachableEligible[rep] = results['reachableDeliveryEligible']
@@ -322,8 +324,8 @@ for routerType in routerTypes:
         # After finishing all repetitions for this nrNodes, compute means/stdevs
         collisions.append(np.nanmean(collisionRate))
         collisionsStds.append(np.nanstd(collisionRate))
-        reachability.append(np.nanmean(nodeReach))
-        reachabilityStds.append(np.nanstd(nodeReach))
+        txQueueDropRates.append(np.nanmean(txQueueDropRate) if np.isfinite(txQueueDropRate).any() else np.nan)
+        txQueueDropStds.append(np.nanstd(txQueueDropRate) if np.isfinite(txQueueDropRate).any() else np.nan)
         reliability.append(np.nanmean(reachableDelivery) if np.isfinite(reachableDelivery).any() else np.nan)
         reliabilityStds.append(np.nanstd(reachableDelivery) if np.isfinite(reachableDelivery).any() else np.nan)
         usefulness.append(np.nanmean(nodeUsefulness))
@@ -335,6 +337,7 @@ for routerType in routerTypes:
         noLinkRateAll.append(np.nanmean(noLinkRate))
         paired_results[(routerType, nrNodes)] = {
             "CollisionRate": collisionRate,
+            "TxQueueDropRate": txQueueDropRate,
             "Reachability": nodeReach,
             "ReachableDeliveryRate": reachableDelivery,
             "Usefulness": nodeUsefulness,
@@ -348,6 +351,7 @@ for routerType in routerTypes:
             print('Saving to file...')
             data = {
                 "CollisionRate": collisionRate,
+                "TxQueueDropRate": txQueueDropRate,
                 "Reachability": nodeReach,
                 "ReachableDeliveryRate": reachableDelivery,
                 "reachableDeliveryEligible": reachableEligible,
@@ -382,6 +386,7 @@ for routerType in routerTypes:
 
         # Print summary
         print('Collision rate average:', round(np.nanmean(collisionRate), 2))
+        print('TX queue drop rate average (%):', round(txQueueDropRates[-1], 2))
         print('Grace period average (s):', round(np.nanmean(graceDuration) / 1000, 2))
         print('Reachability average:', round(np.nanmean(nodeReach), 2))
         print('Reachable delivery average (%):', round(reliability[-1], 2))
@@ -395,8 +400,8 @@ for routerType in routerTypes:
     # store these lists in the dictionary so we can plot after.
     collisions_dict[routerType] = collisions
     collisionStds_dict[routerType] = collisionsStds
-    reachability_dict[routerType] = reachability
-    reachabilityStds_dict[routerType] = reachabilityStds
+    txQueueDropRates_dict[routerType] = txQueueDropRates
+    txQueueDropStds_dict[routerType] = txQueueDropStds
     reliability_dict[routerType] = reliability
     reliabilityStds_dict[routerType] = reliabilityStds
     usefulness_dict[routerType] = usefulness
@@ -423,6 +428,7 @@ def router_type_label(rt):
 ###########################################################
 paired_metric_units = {
     "CollisionRate": "pp",
+    "TxQueueDropRate": "pp",
     "Reachability": "pp",
     "ReachableDeliveryRate": "pp",
     "Usefulness": "pp",
@@ -478,7 +484,7 @@ for rt in routerTypes:
 plt.xlabel('#nodes')
 plt.ylabel('Collision rate (%)')
 plt.legend()
-plt.title('Collision Rate by Router Type (paired mean difference)')
+plt.title('Collision Rate')
 
 ###########################################################
 # 2) Average Delay (with annotations)
@@ -508,7 +514,7 @@ for rt in routerTypes:
 plt.xlabel('#nodes')
 plt.ylabel('Average delay (ms)')
 plt.legend()
-plt.title('Average Delay by Router Type (paired mean difference)')
+plt.title('Average Delay')
 
 ###########################################################
 # 3) Average Tx air utilization (with annotations)
@@ -536,18 +542,18 @@ for rt in routerTypes:
 plt.xlabel('#nodes')
 plt.ylabel('Average Tx air utilization (fraction)')
 plt.legend()
-plt.title('Tx Air Utilization by Router Type (paired mean difference)')
+plt.title('Tx Air Utilization')
 
 ###########################################################
-# 4) Reachability (with annotations)
+# 4) TX queue drop rate (with annotations)
 ###########################################################
 
 plt.figure()
 for rt in routerTypes:
     plt.errorbar(
         numberOfNodes,
-        reachability_dict[rt],
-        reachabilityStds_dict[rt],
+        txQueueDropRates_dict[rt],
+        np.nan_to_num(txQueueDropStds_dict[rt], nan=0.0),
         fmt='-o', capsize=3, ecolor='red', elinewidth=0.5, capthick=0.5,
         label=router_type_label(rt)
     )
@@ -557,14 +563,14 @@ for rt in routerTypes:
         continue
 
     for i, n in enumerate(numberOfNodes):
-        mean, std, count = paired_summaries[(rt, baselineRt, n, "Reachability")]
+        mean, std, count = paired_summaries[(rt, baselineRt, n, "TxQueueDropRate")]
         if count:
-            plt.text(n, reachability_dict[rt][i] + 0.5, f'{mean:+.1f} pp', ha='center', fontsize=8)
+            plt.text(n, txQueueDropRates_dict[rt][i] + 0.5, f'{mean:+.1f} pp', ha='center', fontsize=8)
 
 plt.xlabel('#nodes')
-plt.ylabel('Reachability (%)')
+plt.ylabel('TX queue drop rate (%)')
 plt.legend()
-plt.title('Reachability by Router Type (paired mean difference)')
+plt.title('TX Queue Drop Rate')
 
 plt.figure()
 for rt in routerTypes:
@@ -581,7 +587,7 @@ for rt in routerTypes:
 plt.xlabel('#nodes')
 plt.ylabel('Reachable delivery rate (%)')
 plt.legend()
-plt.title('Delivery to Theoretically Reachable Recipients (paired mean difference)')
+plt.title('Delivery to Theoretically Reachable Recipients')
 
 ###########################################################
 # 5) Usefulness (with annotations)
@@ -609,7 +615,7 @@ for rt in routerTypes:
 plt.xlabel('#nodes')
 plt.ylabel('Usefulness (%)')
 plt.legend()
-plt.title('Usefulness by Router Type (paired mean difference)')
+plt.title('Usefulness')
 
 ###########################################################
 # 6) Show all the plots at once

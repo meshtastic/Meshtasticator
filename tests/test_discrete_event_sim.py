@@ -105,6 +105,8 @@ class TestDiscreteEventSim(unittest.TestCase):
                 self.usefulPackets = 0
                 self.txAirUtilization = 0.0
                 self.droppedByDelay = 0
+                self.txQueueAttempts = 0
+                self.txQueueDropped = 0
                 self.isMoving = False
                 self.gpsEnabled = False
 

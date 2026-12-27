@@ -19,6 +19,8 @@ from lib.point import Point
 
 logger = logging.getLogger(__name__)
 
+MAX_TX_QUEUE = 16 # Maximum number of packets allowed in the transmission queue, defined in the firmware
+
 # roles taken from the protobuf config meshtastic/config.proto in https://github.com/meshtastic/protobufs
 # deprecated roles are included for simulation utility
 class MESHTASTIC_ROLE(Enum):
@@ -195,6 +197,9 @@ class MeshNode:
         self.reachableDeliveries = data_tracking.reachable_deliveries
 
         self.nrPacketsSent = 0
+        self.txQueue = set()
+        self.txQueueAttempts = 0
+        self.txQueueDropped = 0
         self.pendingTransmissions = set()
         self.nh = NextHopState()
         self.timesReceived = {}
@@ -387,6 +392,15 @@ class MeshNode:
         process.callbacks.append(self.pendingTransmissions.remove)
 
     def schedule_transmission(self, packet, is_retry=False):
+        self.txQueueAttempts += 1
+        self.txQueue = {p for p in self.txQueue if not p.cancelled}
+        if len(self.txQueue) >= MAX_TX_QUEUE:
+            self.txQueueDropped += 1
+            packet.cancelled = True
+            self.packets.remove(packet)
+            logger.debug(f"{self.env.now:.3f} Node {self.nodeid} drops packet {packet.unique_packet_seq}: TX queue full")
+            return
+        self.txQueue.add(packet)
         if packet.origTxNodeId == self.nodeid and not is_retry:
             self.extend_retransmission_timers(packet.timeOnAir, exclude_seq=packet.seq)
         if not is_retry:
@@ -463,6 +477,7 @@ class MeshNode:
             logger.debug(f"{self.env.now:.3f} Node {self.nodeid} ends waiting for scheduled tx")
 
             # check if you received an ACK for this message in the meantime
+            self.txQueue.discard(packet)
             self.was_seen_recently(packet, ownTransmit=True)
             if self.uses_next_hop(packet):
                 self.nh.dequeue(packet)
@@ -663,7 +678,7 @@ class MeshNode:
 
     def send_ack_next_hop(self, p):
         last = self.nh.ackQueued.get(p.seq)
-        if last is not None and not last.transmitted:  # an ACK for this message is still waiting to be sent
+        if last is not None and not last.transmitted and not last.cancelled:  # an ACK is still waiting to be sent
             return
         logger.debug(f"{self.env.now:.3f} Node {self.nodeid} sends an ACK for {p.seq}.")
         messageSeq = self.messageSeq.get()

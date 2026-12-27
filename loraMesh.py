@@ -235,6 +235,7 @@ def run_simulation(conf, node_config):
           f"({results['reachableDeliveryCount']}/{results['reachableDeliveryEligible']})")
     print("Percentage of received packets containing new message:", round(usefulness*100, 2))
     print("Number of packets dropped by delay/hop limit:", delayDropped)
+    print("TX queue drop rate (%):", round(results['txQueueDropRate'] * 100, 2))
 
     if conf.MODEL_ASYMMETRIC_LINKS:
         noLinkRate = results['noLinkRate']

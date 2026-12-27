@@ -98,6 +98,9 @@ class SimulationResults:
             self.results["usefulness"] = np.nan
 
         self.results["delayDropped"] = sum(n.droppedByDelay for n in nodes)
+        attempts = sum(n.txQueueAttempts for n in nodes)
+        dropped = sum(n.txQueueDropped for n in nodes)
+        self.results["txQueueDropRate"] = dropped / attempts if attempts else np.nan
 
         if self.results["totalPairs"] != 0:
             noLinkRate = self.results["noLinks"] / self.results["totalPairs"]
