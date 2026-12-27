@@ -15,8 +15,8 @@ modem = "LONG_FAST"
 router = "MESHTASTIC"
 collisionRates = [[] for _ in hopLimits]
 collisionStds = [[] for _ in hopLimits]
-reachability = [[] for _ in hopLimits]
-reachabilityStds = [[] for _ in hopLimits]
+delivery = [[] for _ in hopLimits]
+deliveryStds = [[] for _ in hopLimits]
 duplicateRates = [[] for _ in hopLimits]
 duplicateRateStds = [[] for _ in hopLimits]
 meanDelays = [[] for _ in hopLimits]
@@ -27,12 +27,12 @@ txAirUtilsStds = [[] for _ in hopLimits]
 
 for hi, h in enumerate(hopLimits):
     for n in nrNodes:
-        fname = f"out/report/hopLimit{h}/simReport_{modem}_{n}_{router}.csv"
+        fname = f"out/report/{router}_hopLimit{h}/simReport_{modem}_{n}_{router}.csv"
         data = pd.read_csv(fname, header=0)
         collisionRates[hi].append(np.nanmean(data["CollisionRate"]))
         collisionStds[hi].append(np.nanstd(data["CollisionRate"]))
-        reachability[hi].append(np.nanmean(data["Reachability"]))
-        reachabilityStds[hi].append(np.nanstd(data["Reachability"]))
+        delivery[hi].append(np.nanmean(data["ReachableDeliveryRate"]))
+        deliveryStds[hi].append(np.nanstd(data["ReachableDeliveryRate"]))
         duplicateRate = data["DuplicateRate"] if "DuplicateRate" in data else 100 - data["Usefulness"]
         duplicateRates[hi].append(np.nanmean(duplicateRate))
         duplicateRateStds[hi].append(np.nanstd(duplicateRate))
@@ -42,35 +42,35 @@ for hi, h in enumerate(hopLimits):
         txAirUtilsStds[hi].append(np.nanstd(data["meanTxAirUtil"]))
 
 for hi, h in enumerate(hopLimits):
-    plt.errorbar(nrNodes, collisionRates[hi], collisionStds[hi], color=plt.cm.Set1(h), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
+    plt.errorbar(nrNodes, collisionRates[hi], collisionStds[hi], color=plt.cm.tab10(hi), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
 plt.legend(title="HopLimit")
 plt.xlabel("#nodes")
 plt.ylabel("Collision rate (%)")
 
 plt.figure()
 for hi, h in enumerate(hopLimits):
-    plt.errorbar(nrNodes, reachability[hi], reachabilityStds[hi], color=plt.cm.Set1(h), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
+    plt.errorbar(nrNodes, delivery[hi], deliveryStds[hi], color=plt.cm.tab10(hi), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
 plt.legend(title="HopLimit")
 plt.xlabel("#nodes")
-plt.ylabel("Reachability (%)")
+plt.ylabel("delivery (%)")
 
 plt.figure()
 for hi, h in enumerate(hopLimits):
-    plt.errorbar(nrNodes, duplicateRates[hi], duplicateRateStds[hi], color=plt.cm.Set1(h), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
+    plt.errorbar(nrNodes, duplicateRates[hi], duplicateRateStds[hi], color=plt.cm.tab10(hi), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
 plt.legend(title="HopLimit")
 plt.xlabel("#nodes")
 plt.ylabel("Duplicate rate (%)")
 
 plt.figure()
 for hi, h in enumerate(hopLimits):
-    plt.errorbar(nrNodes, meanDelays[hi], delayStds[hi], color=plt.cm.Set1(h), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
+    plt.errorbar(nrNodes, meanDelays[hi], delayStds[hi], color=plt.cm.tab10(hi), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
 plt.legend(title="HopLimit")
 plt.xlabel("#nodes")
 plt.ylabel("Average delay (ms)")
 
 plt.figure()
 for hi, h in enumerate(hopLimits):
-    plt.errorbar(nrNodes, meanTxAirUtils[hi], txAirUtilsStds[hi], color=plt.cm.Set1(h), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
+    plt.errorbar(nrNodes, meanTxAirUtils[hi], txAirUtilsStds[hi], color=plt.cm.tab10(hi), capsize=3, elinewidth=0.5, capthick=0.5, label=str(h))
 plt.legend(title="HopLimit")
 plt.xlabel("#nodes")
 plt.ylabel("Average Tx air utilization per node (ms)")

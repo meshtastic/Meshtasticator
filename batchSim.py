@@ -203,7 +203,7 @@ for nrNodes in numberOfNodes:
 
 # Outer loop for each router type
 for routerType in routerTypes:
-    routerTypeLabel = str(routerType)
+    routerTypeLabel = str(routerType.name)
 
     # Prepare arrays for the final plot data, one per metric
     collisions = []
@@ -383,7 +383,7 @@ for routerType in routerTypes:
                 "seed": list(range(repetitions)),
                 "SELECTED_ROUTER_TYPE": routerTypeLabel
             }
-            subdir = "hopLimit3"
+            subdir = f"{routerTypeLabel}_hopLimit{routerTypeConf.hopLimit}"
             sim_report(routerTypeConf, data, subdir, nrNodes)
 
         # Print summary
