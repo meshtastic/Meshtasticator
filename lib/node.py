@@ -12,7 +12,7 @@ from lib.discrete_event_sim_components import SimulationState, SimulationDataTra
 from lib.mac import set_transmit_delay, get_retransmission_msec
 from lib.next_hop import (NextHopState, RetransmissionRecord,
                           NUM_RELIABLE_RETX, NUM_INTERMEDIATE_RETX)
-from lib.phy import check_collision, is_channel_active, airtime
+from lib.phy import check_collision, is_channel_active, airtime, get_current_slot_time
 from lib.packet import NODENUM_BROADCAST, MeshPacket, MeshMessage
 from lib.phy import estimate_path_loss
 from lib.point import Point
@@ -205,6 +205,10 @@ class MeshNode:
         self.timesReceived = {}
         self.isReceiving = []
         self.isTransmitting = False
+        self.framesArriving = set()  # frames this node started receiving
+        self.frameEnd = self.env.event()  # one of them ended, decodable or not
+        self.idleTime = 0  # time without any, up to idleSince
+        self.idleSince = 0
         self.usefulPackets = 0
         self.txAirUtilization = 0
         self.airUtilization = 0
@@ -460,20 +464,70 @@ class MeshNode:
             else:  # do not send this message anymore, since it is close to the end of the simulation
                 break
 
+    def frame_started(self, packet):
+        if not self.framesArriving:
+            self.idleTime += self.env.now - self.idleSince
+        self.framesArriving.add(packet)
+
+    def frame_ended(self, packet):
+        if packet not in self.framesArriving:
+            return
+        self.framesArriving.remove(packet)
+        if not self.framesArriving:
+            self.idleSince = self.env.now
+        ended, self.frameEnd = self.frameEnd, self.env.event()
+        ended.succeed()
+
+    def idle_time(self):
+        """How long this node has not been receiving since the start of the simulation"""
+        return self.idleTime + (0 if self.framesArriving else self.env.now - self.idleSince)
+
+    def is_busy(self):
+        return any(self.isReceiving) or self.isTransmitting or is_channel_active(self, self.env)
+
+    def wait_uninterrupted(self, packet):
+        """Listen before talk, where only the state of the channel at the end of the delay matters"""
+        txTime = set_transmit_delay(self, packet)
+        logger.debug(f"{self.env.now:.3f} Node {self.nodeid} schedules tx. Picked wait time {txTime}")
+        yield self.env.timeout(txTime)
+
+        # wait when currently receiving or transmitting, or channel is active
+        while self.is_busy():
+            logger.debug(f"{self.env.now:.3f} Node {self.nodeid} delaying tx: channel busy!")
+            yield self.env.timeout(set_transmit_delay(self, packet))
+
+    def wait_interruptible(self, packet):
+        """Listen before talk from src/mesh/RadioLibInterface.cpp, where a received frame also acts on the running delay"""
+        if packet.cancelled:
+            return
+        resume = self.conf.TX_BACKOFF == "RESUME" and packet.origTxNodeId != self.nodeid
+        delay = timer = set_transmit_delay(self, packet)
+        idleAtStart = self.idle_time()
+        while True:
+            frameEnd = self.frameEnd
+            yield self.env.timeout(timer) | frameEnd
+            if packet.cancelled:
+                return
+            if frameEnd.triggered:
+                remaining = delay - (self.idle_time() - idleAtStart)
+                # With less than a slot left, this frame took our turn. Others can be in the same position, so draw again
+                if not resume or remaining < get_current_slot_time():
+                    remaining = set_transmit_delay(self, packet)
+                delay = timer = remaining
+                idleAtStart = self.idle_time()
+            elif self.is_busy():
+                timer = set_transmit_delay(self, packet)  # look again later, but resume from the original delay
+            else:
+                return
+
     def transmit(self, packet):
         with self.transmitter.request() as request:
             yield request
 
-            # listen-before-talk from src/mesh/RadioLibInterface.cpp
-            txTime = set_transmit_delay(self, packet)
-            logger.debug(f"{self.env.now:.3f} Node {self.nodeid} schedules tx. Picked wait time {txTime}")
-            yield self.env.timeout(txTime)
-
-            # wait when currently receiving or transmitting, or channel is active
-            while any(self.isReceiving) or self.isTransmitting or is_channel_active(self, self.env):
-                logger.debug(f"{self.env.now:.3f} Node {self.nodeid} delaying tx: busy Tx-ing {self.isTransmitting=} or Rx-ing {any(self.isReceiving)=}, else channel busy!")
-                txTime = set_transmit_delay(self, packet)
-                yield self.env.timeout(txTime)
+            if self.conf.TX_BACKOFF == "UNINTERRUPTED":
+                yield from self.wait_uninterrupted(packet)
+            else:
+                yield from self.wait_interruptible(packet)
             logger.debug(f"{self.env.now:.3f} Node {self.nodeid} ends waiting for scheduled tx")
 
             # check if you received an ACK for this message in the meantime
@@ -526,6 +580,7 @@ class MeshNode:
                     logger.debug(f"{self.env.now:.3f} Node {self.nodeid} started receiving packet {p.unique_packet_seq} for msg {p.seq} from {p.txNodeId}")
                     p.onAirToN[self.nodeid] = False
                     self.isReceiving.append(True)
+                    self.frame_started(p)
                 else:  # if you were currently transmitting, you could not have sensed it
                     logger.debug(f"{self.env.now:.3f} Node {self.nodeid} was transmitting, so could not receive packet {p.unique_packet_seq} for msg {p.seq}")
                     p.sensedByN[self.nodeid] = False
@@ -536,6 +591,7 @@ class MeshNode:
                 except Exception:
                     pass
                 self.airUtilization += p.timeOnAir
+                self.frame_ended(p)
                 # begin receiving packet fine, but a collision begins before we finish receiving.
                 if p.collidedAtN[self.nodeid]:
                     logger.debug(f"{self.env.now:.3f} Node {self.nodeid} could not decode packet {p.unique_packet_seq}.")
@@ -558,6 +614,11 @@ class MeshNode:
                         self.my_stats.packetsHeard += 1
                     self.receive_next_hop(p, seenBefore)
                     continue
+
+                if self.conf.CANCEL_DUPES_IN_QUEUE and self.perhaps_cancel_dupe(p):
+                    for queued in self.txQueue:
+                        if queued.seq == p.seq:
+                            queued.cancelled = True
 
                 # check if implicit ACK for own generated message
                 if p.origTxNodeId == self.nodeid:
