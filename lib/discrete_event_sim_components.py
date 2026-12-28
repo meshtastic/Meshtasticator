@@ -30,69 +30,6 @@ class Counter:
         """
         return self.counter
 
-class PacketStore:
-    """All packets of a simulation in creation order, indexed so that a node
-    can find its own copies of a message without scanning every packet.
-    """
-    def __init__(self):
-        self._packets = {}
-        self._by_sender = {}
-        self._on_air = []
-
-    def append(self, packet):
-        self._packets[id(packet)] = packet
-        self._by_sender.setdefault((packet.txNodeId, packet.seq), []).append(packet)
-
-    def remove(self, packet):
-        if id(packet) not in self._packets:
-            raise ValueError("packet not in store")
-        del self._packets[id(packet)]
-        self._by_sender[(packet.txNodeId, packet.seq)].remove(packet)
-
-    def __iter__(self):
-        return iter(self._packets.values())
-
-    def __len__(self):
-        return len(self._packets)
-
-    def __getitem__(self, index):
-        return list(self._packets.values())[index]
-
-    def __contains__(self, packet):
-        return id(packet) in self._packets
-
-    def sent_by(self, node_id, seq):
-        """This node's copies of a message, whether sent or still waiting"""
-        return self._by_sender.get((node_id, seq), ())
-
-    def start_transmission(self, packet):
-        self._on_air.append(packet)
-
-    def on_air(self, now):
-        self._on_air = [p for p in self._on_air if p.endTime >= now]
-        return self._on_air
-
-
-class PacketsAtNode(list):
-    """Packets that arrived at a node, with the ones still on air and the copies of each message at hand"""
-    def __init__(self):
-        super().__init__()
-        self._by_seq = {}
-        self._on_air = []
-
-    def append(self, packet):
-        super().append(packet)
-        self._by_seq.setdefault(packet.seq, []).append(packet)
-        self._on_air.append(packet)
-
-    def copies(self, seq):
-        return self._by_seq.get(seq, ())
-
-    def on_air(self, now):
-        self._on_air = [p for p in self._on_air if p.endTime > now]
-        return self._on_air
-
-
 class SimulationState:
     """Class to hold all global mutated state of a simulation, not including
     node-specific state such as the position of a moving node.
@@ -106,8 +43,8 @@ class SimulationState:
         """
         self.env = env
         self.bc_pipe = BroadcastPipe(self.env)
-        self.packets = PacketStore() # used mostly for data tracking, but also for state
-        self.packetsAtN = [PacketsAtNode() for _ in range(conf.NR_NODES)]
+        self.packets = [] # used mostly for data tracking, but also for state
+        self.packetsAtN = [[] for _ in range(conf.NR_NODES)]
         self.messageSeq = Counter()
         self.nodes = []
         self.connectivity_map = {} # node_id -> set of nodes which can hear it. (list would be faster for lookup)
