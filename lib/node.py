@@ -496,7 +496,7 @@ class MeshNode:
 
         # wait when currently receiving or transmitting, or channel is active
         while self.is_busy():
-            logger.debug(f"{self.env.now:.3f} Node {self.nodeid} delaying tx: channel busy!")
+            logger.debug(f"{self.env.now:.3f} Node {self.nodeid} delaying tx: busy Tx-ing {self.isTransmitting=} or Rx-ing {any(self.isReceiving)=}, else channel busy!")
             yield self.env.timeout(set_transmit_delay(self, packet))
 
     def wait_interruptible(self, packet):
