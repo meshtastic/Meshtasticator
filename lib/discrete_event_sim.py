@@ -213,8 +213,8 @@ class DiscreteEventSim:
 
         eligible, delivered = self.data_tracking.reachable_deliveries.counts()
         first_order_results = {
-            "packets": self.mutated_state.packets,
-            "packetsAtN": self.mutated_state.packetsAtN,
+            "packets": list(self.mutated_state.packets),
+            "packetsAtN": [list(at_node) for at_node in self.mutated_state.packetsAtN],
             "messageSeq": self.mutated_state.messageSeq.peek(),
             "messages": self.data_tracking.messages,
             "delays": self.data_tracking.delays,

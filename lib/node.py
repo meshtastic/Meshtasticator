@@ -401,10 +401,7 @@ class MeshNode:
         if len(self.txQueue) >= MAX_TX_QUEUE:
             self.txQueueDropped += 1
             packet.cancelled = True
-            if self.packets and self.packets[-1] is packet:
-                self.packets.pop()
-            else:
-                self.packets.remove(packet)
+            self.packets.remove(packet)
             logger.debug(f"{self.env.now:.3f} Node {self.nodeid} drops packet {packet.unique_packet_seq}: TX queue full")
             return
         self.txQueue.add(packet)
@@ -565,15 +562,17 @@ class MeshNode:
                 logger.debug(f"{self.env.now:.3f} Node {self.nodeid} started low level send {packet.unique_packet_seq} for msg {packet.seq} hopLimit {packet.hopLimit} original Tx {packet.origTxNodeId}")
                 self.nrPacketsSent += 1
                 packet.transmitted = True
+                onAirAtN = [atNode.on_air(self.env.now) for atNode in self.packetsAtN]
                 for rx_node in self.nodes:
                     if packet.sensedByN[rx_node.nodeid]:
-                        if check_collision(self.conf, self.env, packet, rx_node.nodeid, self.packetsAtN) == 0:
+                        if check_collision(self.conf, self.env, packet, rx_node.nodeid, onAirAtN) == 0:
                             self.packetsAtN[rx_node.nodeid].append(packet)
                 # packet's collidedAtN field is now computed/valid
                 packet.startTime = self.env.now
                 packet.endTime = self.env.now + packet.timeOnAir
                 self.txAirUtilization += packet.timeOnAir
                 self.airUtilization += packet.timeOnAir
+                self.packets.start_transmission(packet)
                 self.bc_pipe.put(packet) # queue for nodes to receive packet
                 self.isTransmitting = True
                 if self.uses_next_hop(packet):
@@ -654,14 +653,14 @@ class MeshNode:
 
                 ackReceived = False
                 realAckReceived = False
-                for sentPacket in self.packets:
-                    # check if ACK for message you currently have in queue
-                    if sentPacket.txNodeId == self.nodeid and sentPacket.seq == p.seq:
-                        logger.debug(f"{self.env.now:.3f} Node {self.nodeid} received implicit ACK for message in queue.")
-                        ackReceived = True
-                        sentPacket.ackReceived = True
-                    # check if real ACK for message sent
-                    if sentPacket.origTxNodeId == self.nodeid and p.isAck and sentPacket.seq == p.requestId:
+                # check if ACK for message you currently have in queue
+                for sentPacket in self.packets.sent_by(self.nodeid, p.seq):
+                    logger.debug(f"{self.env.now:.3f} Node {self.nodeid} received implicit ACK for message in queue.")
+                    ackReceived = True
+                    sentPacket.ackReceived = True
+                # check if real ACK for message sent
+                for sentPacket in self.packets if p.isAck else ():
+                    if sentPacket.origTxNodeId == self.nodeid and sentPacket.seq == p.requestId:
                         logger.debug(f"{self.env.now:.3f} Node {self.nodeid} received real ACK.")
                         realAckReceived = True
                         sentPacket.ackReceived = True
@@ -804,8 +803,8 @@ class MeshNode:
         if record is not None:
             record.stopped = True
             if record.retries_sent:
-                for packet in self.packets:
-                    if packet.txNodeId == self.nodeid and packet.seq == seq and not packet.transmitted:
+                for packet in self.packets.sent_by(self.nodeid, seq):
+                    if not packet.transmitted:
                         packet.cancelled = True
             if record.changed is not None and not record.changed.triggered:
                 record.changed.succeed()

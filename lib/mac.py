@@ -12,8 +12,8 @@ PROCESSING_TIME_MSEC = 4500
 
 
 def set_transmit_delay(node, packet):  # from RadioLibInterface::setTransmitDelay
-    for p in reversed(node.packetsAtN[node.nodeid]):
-        if p.seq == packet.seq and p.rssiAtN[node.nodeid] != 0 and p.receivedAtN[node.nodeid] is True:
+    for p in reversed(node.packetsAtN[node.nodeid].copies(packet.seq)):
+        if p.rssiAtN[node.nodeid] != 0 and p.receivedAtN[node.nodeid] is True:
             return get_tx_delay_msec_weighted(node, p.rssiAtN[node.nodeid])  # weighted waiting based on RSSI
     return get_tx_delay_msec(node)
 

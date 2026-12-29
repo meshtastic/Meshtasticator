@@ -96,7 +96,7 @@ def link_rssi(conf, tx_node, rx_node):
 def is_channel_active(node, env):
     if random.randrange(10) <= node.conf.INTERFERENCE_LEVEL * 10:
         return True
-    for p in node.packets:
+    for p in node.packets.on_air(env.now):
         if p.detectedByN[node.nodeid]:
             # You will miss detecting a packet if it has just started before you could do CAD
             if p.startTime + get_current_slot_time() <= env.now <= p.endTime:
