@@ -38,6 +38,13 @@ class Config:
         self.INTERFERENCE_LEVEL = 0.05  # chance that at a given moment there is already a LoRa packet being sent on your channel, outside of the Meshtastic traffic. Given in a ratio from 0 to 1.
         self.COLLISION_DUE_TO_INTERFERENCE = False
         self.NEXT_HOP_PRESEEDED = True  # Next-hop router: set up next hops to all reachable nodes before the simulation starts (False: only learn them from ACKs)
+        # What a received frame does to a transmit delay that is still running:
+        #   UNINTERRUPTED: nothing. The channel is only looked at when the delay ends
+        #   REDRAW: a new delay is drawn, as the firmware does (RadioLibInterface::onNotify, ISR_RX)
+        #   RESUME: like REDRAW, but a relay pauses its delay during the frame and then waits out the rest
+        self.TX_BACKOFF_MODES = ("UNINTERRUPTED", "REDRAW", "RESUME")
+        self.TX_BACKOFF = "UNINTERRUPTED"
+        self.CANCEL_DUPES_IN_QUEUE = False  # Drop a queued relay once a duplicate is heard, as the firmware does, rather than when its turn comes
         self.BROADCAST_PERCENTAGE = 100  # Percentage of generated messages sent as broadcasts; the rest are DMs
         # from firmware RegionInfo regions[] in src/mesh/RadioInterface.cpp
         self.regions = {
