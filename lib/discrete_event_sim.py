@@ -135,6 +135,8 @@ class DiscreteEventSim:
             raise ValueError("BROADCAST_PERCENTAGE must be between 0 and 100")
         if self.conf.BROADCAST_PERCENTAGE < 100 and len(node_configs) < 2:
             raise ValueError("Direct messages require at least two nodes")
+        if self.conf.TX_BACKOFF not in self.conf.TX_BACKOFF_MODES:
+            raise ValueError(f"TX_BACKOFF must be one of {', '.join(self.conf.TX_BACKOFF_MODES)}")
 
         # reset MeshPacket class variables
         MeshPacket.seed_asym_rng(self.conf.SEED)

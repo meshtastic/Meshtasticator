@@ -58,11 +58,11 @@ class TestTxBackoff(unittest.TestCase):
         sim.mutated_state.nodes[RELAY].schedule_transmission(p)
         return p
 
-    def frame_at(self, sim, at, seq):
-        """OTHER sends a frame that RELAY hears from the given time on"""
+    def frame_at(self, sim, at, seq, sender=OTHER):
+        """The sender puts a frame on air that RELAY hears from the given time on"""
         def send():
             yield sim.env.timeout(at)
-            sim.mutated_state.nodes[OTHER].schedule_transmission(self.packet(sim, seq, OTHER, OTHER))
+            sim.mutated_state.nodes[sender].schedule_transmission(self.packet(sim, seq, sender, sender))
         sim.env.process(send())
 
     def run_one(self, backoff, delays, frames, orig=ORIGIN):
@@ -90,8 +90,32 @@ class TestTxBackoff(unittest.TestCase):
         p = self.run_one("RESUME", [5000], [1000, 3000])
         self.assertAlmostEqual(p.startTime, 5000 + 2 * p.timeOnAir)
 
+    def run_with_collision(self, backoff, delays, overlap_after):
+        """OTHER and ORIGIN send frames that collide at RELAY, the second one the given time after the first"""
+        sim = self.make_sim(backoff, delays)
+        sim.mutated_state.nodes[ORIGIN].is_busy = lambda: False
+        p = self.queue(sim, 1)
+        self.frame_at(sim, 1000, 100)
+        self.frame_at(sim, 1000 + overlap_after, 101, sender=ORIGIN)
+        sim.env.run(until=60000)
+        frames = [f for f in sim.mutated_state.packets if f.seq in (100, 101)]
+        self.assertEqual([f.collidedAtN[RELAY] for f in frames], [True, True])
+        return p
+
+    def test_frames_that_start_together_count_as_one(self):
+        for backoff, delays, waited in (("REDRAW", [5000, 3000], 1000 + 3000), ("RESUME", [5000], 5000)):
+            with self.subTest(backoff=backoff):
+                p = self.run_with_collision(backoff, delays, overlap_after=0)
+                self.assertAlmostEqual(p.startTime, waited + p.timeOnAir)
+
+    def test_frame_that_starts_during_another_is_not_received(self):
+        for backoff, delays, waited in (("REDRAW", [5000, 3000], 1000 + 3000), ("RESUME", [5000], 5000)):
+            with self.subTest(backoff=backoff):
+                p = self.run_with_collision(backoff, delays, overlap_after=300)
+                self.assertAlmostEqual(p.startTime, waited + p.timeOnAir)
+
     def test_resume_continues_when_the_timer_ran_out_during_the_frame(self):
-        # The second draw is only a time to look again, as the frame might never complete
+        """The second draw is only a time to look again, as the frame might never complete"""
         p = self.run_one("RESUME", [1500, 9000], [1000])
         self.assertAlmostEqual(p.startTime, 1500 + p.timeOnAir)
 
@@ -125,14 +149,31 @@ class TestTxBackoff(unittest.TestCase):
                 self.assertNotIn(duplicate, node.packets)
 
     def test_cancelled_packet_does_not_hold_up_the_next(self):
-        sim = self.make_sim("REDRAW", [20000, 500], cancel_dupes=True)
-        node = sim.mutated_state.nodes[RELAY]
-        self.queue(sim, 1)
-        following = self.queue(sim, 2)
-        node.timesReceived = {1: 1, 2: 1}
-        self.frame_at(sim, 1000, 1)
-        sim.env.run(until=60000)
-        self.assertAlmostEqual(following.startTime, 1000 + following.timeOnAir + 500)
+        for backoff in ("UNINTERRUPTED", "REDRAW", "RESUME"):
+            with self.subTest(backoff=backoff):
+                sim = self.make_sim(backoff, [20000, 500], cancel_dupes=True)
+                node = sim.mutated_state.nodes[RELAY]
+                self.queue(sim, 1)
+                following = self.queue(sim, 2)
+                node.timesReceived = {1: 1, 2: 1}
+                self.frame_at(sim, 1000, 1)
+                sim.env.run(until=60000)
+                self.assertAlmostEqual(following.startTime, 1000 + following.timeOnAir + 500)
+
+    def test_packet_cancelled_before_its_turn_is_skipped(self):
+        for backoff in ("UNINTERRUPTED", "REDRAW", "RESUME"):
+            with self.subTest(backoff=backoff):
+                sim = self.make_sim(backoff, [5000, 500], cancel_dupes=True)
+                node = sim.mutated_state.nodes[RELAY]
+                first = self.queue(sim, 1)
+                self.queue(sim, 2).cancelled = True
+                following = self.queue(sim, 3)
+                sim.env.run(until=60000)
+                self.assertAlmostEqual(following.startTime, first.endTime + 500)
+
+    def test_unknown_mode_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "TX_BACKOFF"):
+            self.make_sim("Resume", [])
 
 
 if __name__ == "__main__":

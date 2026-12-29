@@ -42,6 +42,7 @@ class Config:
         #   UNINTERRUPTED: nothing. The channel is only looked at when the delay ends
         #   REDRAW: a new delay is drawn, as the firmware does (RadioLibInterface::onNotify, ISR_RX)
         #   RESUME: like REDRAW, but a relay pauses its delay during the frame and then waits out the rest
+        self.TX_BACKOFF_MODES = ("UNINTERRUPTED", "REDRAW", "RESUME")
         self.TX_BACKOFF = "UNINTERRUPTED"
         self.CANCEL_DUPES_IN_QUEUE = False  # Drop a queued relay once a duplicate is heard, as the firmware does, rather than when its turn comes
         self.BROADCAST_PERCENTAGE = 100  # Percentage of generated messages sent as broadcasts; the rest are DMs

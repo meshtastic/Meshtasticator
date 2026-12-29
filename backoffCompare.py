@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Compare what a received frame does to a running transmit delay (Config.TX_BACKOFF), paired by node layout.
 
+Variants:
+  stock        the simulator's defaults
+  redraw       the firmware today
+  resume       the proposed alternative
+  redraw-lazy  redraw, but a queued duplicate is only dropped when its turn comes
+  resume-lazy  resume, with the same late dropping
+
 python3 backoffCompare.py --nodes 30 60 100 --periods 100 300 900 --reps 20 --out out/backoff.csv
 """
 import argparse
@@ -18,13 +25,32 @@ from lib.config import CONFIG as conf  # lib.phy reads the module-level config
 from lib.discrete_event_sim import DiscreteEventSim
 from lib.node import MESHTASTIC_ROLE, default_generate_node_list
 
-VARIANTS = {  # TX_BACKOFF, CANCEL_DUPES_IN_QUEUE
-    "stock": ("UNINTERRUPTED", False),  # the simulator without any changes
-    "redraw": ("REDRAW", True),         # the firmware today
-    "resume": ("RESUME", True),         # proposal
-    "redraw-lazy": ("REDRAW", False),   # the same two with the simulator's late cancelling
+VARIANTS = {
+    "stock": ("UNINTERRUPTED", False),
+    "redraw": ("REDRAW", True),
+    "resume": ("RESUME", True),
+    "redraw-lazy": ("REDRAW", False),
     "resume-lazy": ("RESUME", False),
 }
+
+
+def default_jobs():
+    return max(1, (os.cpu_count() or 1) // 2)
+
+
+def metrics(r):
+    """The CSV columns for the results of one run, NaN where nothing was sent or received"""
+    delays = np.array(r["delays"]) / 1000
+    messages = r["messageSeq"]
+    return dict(
+        messages=messages, sent=r["sent"],
+        reachable=100 * r["reachableDeliveryRate"], queueDrop=100 * r["txQueueDropRate"],
+        delay=delays.mean() if len(delays) else np.nan,
+        delayP90=np.percentile(delays, 90) if len(delays) else np.nan,
+        collision=100 * r["collisionRate"], duplicate=100 * r["duplicateRate"],
+        txPerMsg=r["sent"] / messages if messages else np.nan,
+        channelUtil=100 * np.mean([n.airUtilization for n in r["nodes"]]) / r["simulationDuration"],
+        grace=r["graceDuration"] / 1000)
 
 
 def run(job):
@@ -43,15 +69,8 @@ def run(job):
     began = time.time()
     sim = DiscreteEventSim(conf, layout)
     sim.run_simulation()
-    r = sim.get_results()
-    delays = np.array(r["delays"]) / 1000
-    return dict(
-        variant=variant, nodes=nodes, period=period, rep=rep, messages=r["messageSeq"], sent=r["sent"],
-        reachable=100 * r["reachableDeliveryRate"], queueDrop=100 * r["txQueueDropRate"],
-        delay=delays.mean(), delayP90=np.percentile(delays, 90), collision=100 * r["collisionRate"],
-        duplicate=100 * r["duplicateRate"], txPerMsg=r["sent"] / r["messageSeq"],
-        channelUtil=100 * np.mean([n.airUtilization for n in r["nodes"]]) / r["simulationDuration"],
-        grace=r["graceDuration"] / 1000, wall=time.time() - began)
+    return dict(variant=variant, nodes=nodes, period=period, rep=rep, **metrics(sim.get_results()),
+                wall=time.time() - began)
 
 
 def main():
@@ -65,7 +84,7 @@ def main():
     ap.add_argument("--preset", default="LONG_FAST")
     ap.add_argument("--cad", type=int, default=lib.phy.NUM_SYM_CAD, help="CAD symbols, 4 in current firmware")
     ap.add_argument("--routers", type=float, default=0, help="percentage of nodes")
-    ap.add_argument("--jobs", type=int, default=os.cpu_count() // 2)
+    ap.add_argument("--jobs", type=int, default=default_jobs())
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     opts = {k: getattr(a, k) for k in ("simtime", "size", "preset", "cad", "routers")}

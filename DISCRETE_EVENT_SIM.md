@@ -89,6 +89,16 @@ The router follows the firmware's NextHopRouter and ReliableRouter for DMs:
 
 Simplifications with respect to the firmware: fallback detection uses the first next hop, whether the node has transmitted, and whether a flood was seen, but does not check the firmware's recorded relayers.
 
+### Transmit backoff
+`TX_BACKOFF` in `lib/config.py` sets what a received frame does to a transmit delay that is still running:
+* `UNINTERRUPTED` (default): nothing. The channel is only checked when the delay ends.
+* `REDRAW`: a new delay is drawn, as in the firmware.
+* `RESUME`: a relay pauses its delay during the frame and then waits out the rest. With less than one slot left it draws a new delay, and so do a node's own packets.
+
+`CANCEL_DUPES_IN_QUEUE = True` drops a queued relay as soon as enough duplicates are heard, as in the firmware. By default it stays in the Tx queue until its turn comes.
+
+`backoffCompare.py` runs these modes on the same node layouts and writes the metrics to a CSV file; see `python3 backoffCompare.py --help`.
+
 ## Explanation
 A discrete-event simulator jumps from event to event over time, where an event is a change in the state of the system. It is therefore well-suited for simulating communication networks.
 
