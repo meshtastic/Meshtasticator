@@ -91,9 +91,13 @@ class TestTxBackoff(unittest.TestCase):
         self.assertAlmostEqual(p.startTime, 5000 + 2 * p.timeOnAir)
 
     def run_with_collision(self, backoff, delays, overlap_after):
-        """OTHER and ORIGIN send frames that collide at RELAY, the second one the given time after the first"""
+        """OTHER and ORIGIN send frames that collide at RELAY, the second one the given time after the first.
+
+        ORIGIN does not hear OTHER, or it would wait for that frame.
+        """
         sim = self.make_sim(backoff, delays)
         sim.mutated_state.nodes[ORIGIN].is_busy = lambda: False
+        sim.mutated_state.nodes[ORIGIN].frame_started = lambda packet: None
         p = self.queue(sim, 1)
         self.frame_at(sim, 1000, 100)
         self.frame_at(sim, 1000 + overlap_after, 101, sender=ORIGIN)
@@ -107,6 +111,13 @@ class TestTxBackoff(unittest.TestCase):
             with self.subTest(backoff=backoff):
                 p = self.run_with_collision(backoff, delays, overlap_after=0)
                 self.assertAlmostEqual(p.startTime, waited + p.timeOnAir)
+
+    def test_delay_that_ends_during_a_corrupt_frame_waits_for_its_end(self):
+        half_slot = get_current_slot_time() / 2
+        for backoff in ("REDRAW", "RESUME"):
+            with self.subTest(backoff=backoff):
+                p = self.run_with_collision(backoff, [1000 + half_slot, 9000, 4000], overlap_after=0)
+                self.assertAlmostEqual(p.startTime, 1000 + p.timeOnAir + 4000)
 
     def test_frame_that_starts_during_another_is_not_received(self):
         for backoff, delays, waited in (("REDRAW", [5000, 3000], 1000 + 3000), ("RESUME", [5000], 5000)):

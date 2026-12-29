@@ -3,7 +3,7 @@ import unittest
 import warnings
 from unittest.mock import patch
 
-from backoffCompare import default_jobs, metrics
+from backoffCompare import default_jobs, metrics, set_preset
 from lib.config import Config
 from lib.discrete_event_sim import DiscreteEventSim
 from lib.node import NodeConfig
@@ -34,6 +34,14 @@ class TestBackoffCompare(unittest.TestCase):
         row = self.run_single_node(period=1e12)
         self.assertEqual(row["messages"], 0)
         self.assertTrue(math.isnan(row["txPerMsg"]))
+
+    def test_preset_sets_the_frequency(self):
+        conf = Config()
+        default = conf.FREQ
+        set_preset(conf, "LONG_SLOW")
+        self.assertEqual(conf.FREQ, 905375000)
+        set_preset(conf, "LONG_FAST")
+        self.assertEqual(conf.FREQ, default)
 
     def test_default_jobs_on_small_machines(self):
         for cpus, jobs in ((None, 1), (1, 1), (2, 1), (16, 8)):

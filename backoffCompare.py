@@ -38,6 +38,12 @@ def default_jobs():
     return max(1, (os.cpu_count() or 1) // 2)
 
 
+def set_preset(config, preset):
+    """Select a modem preset, with the carrier frequency that Config derives from it"""
+    config.MODEM_PRESET = preset
+    config.FREQ = config.REGION["freq_start"] + config.current_preset["bw"] * config.CHANNEL_NUM
+
+
 def metrics(r):
     """The CSV columns for the results of one run, NaN where nothing was sent or received"""
     delays = np.array(r["delays"]) / 1000
@@ -59,7 +65,7 @@ def run(job):
     conf.NR_NODES, conf.PERIOD, conf.SEED = nodes, period * 1000, rep
     conf.SIMTIME = opts["simtime"] * 60000
     conf.XSIZE = conf.YSIZE = opts["size"]
-    conf.MODEM_PRESET = opts["preset"]
+    set_preset(conf, opts["preset"])
     lib.phy.NUM_SYM_CAD = opts["cad"]
     random.seed(rep)
     layout = default_generate_node_list(conf)

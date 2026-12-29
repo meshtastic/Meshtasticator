@@ -535,7 +535,7 @@ class MeshNode:
                     remaining = set_transmit_delay(self, packet)
                 delay = timer = remaining
                 idleAtStart = self.idle_time()
-            elif self.is_busy():
+            elif self.framesArriving or self.is_busy():
                 timer = set_transmit_delay(self, packet)
             else:
                 return
